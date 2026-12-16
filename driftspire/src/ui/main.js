@@ -4,12 +4,15 @@ import {
   wakeSleepers, serialize, deserialize, SAVE_KEY,
 } from '../engine/sim.js';
 import { createCityView } from './cityview.js';
+import { createGlider } from './glide.js';
+import { hourFraction } from './timing.js';
 import { morph } from './morph.js';
 import * as view from './render.js';
 
 const SAVE_EVERY_MS = 5000;
 const HOURS_PER_SECOND_AT_1X = 0.5; // 1x: one game hour every two seconds
 const MAX_HOURS_PER_FRAME = 20;
+const MAX_GLIDE_MS = 2000;
 
 const els = {
   top: document.querySelector('#topbar'),
@@ -83,7 +86,7 @@ const ACTIONS = {
   wake: () => wakeSleepers(state),
   'select-system': (el) => { ui.selected = Number(el.dataset.id); },
   tab: (el) => { ui.tab = el.dataset.tab; },
-  speed: (el) => { ui.speed = Number(el.dataset.speed); },
+  speed: (el) => { ui.speed = Number(el.dataset.speed); setTickLength(); },
   help: () => { ui.help = !ui.help; },
   'new-game': () => {
     if (state.status === 'playing' && !confirm('Abandon this voyage and start a new one?')) return;
@@ -119,6 +122,7 @@ document.addEventListener('keydown', (event) => {
   if (event.code !== 'Space' || event.target.closest('button, input, textarea')) return;
   event.preventDefault();
   ui.speed = ui.speed === 0 ? 1 : 0;
+  setTickLength();
   render();
 });
 
@@ -126,19 +130,31 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) save();
 });
 
-// The clock.
+// The clock. `carry` is the part of the next hour already played; it is kept while paused,
+// so the sky and the numbers stay where they were.
 let carry = 0;
 let last = performance.now();
+const isRunning = () => ui.speed > 0 && !ui.help && !state.pendingEvent && state.status === 'playing';
+const hoursPerSecond = () => ui.speed * HOURS_PER_SECOND_AT_1X;
+
+// The game time with the fraction of the current hour, for smooth motion between ticks.
+function gameHour() {
+  const since = isRunning() ? (performance.now() - last) / 1000 : 0;
+  return state.hour + hourFraction(carry, since, hoursPerSecond());
+}
+
+// How long one tick takes at this speed: numbers and bars glide over that long.
+const tickMs = () => (ui.speed > 0 ? Math.min(MAX_GLIDE_MS, 1000 / hoursPerSecond()) : MAX_GLIDE_MS);
+function setTickLength() {
+  document.documentElement.style.setProperty('--tick', `${tickMs()}ms`);
+}
+
 setInterval(() => {
   const now = performance.now();
   const elapsed = (now - last) / 1000;
   last = now;
-  const running = ui.speed > 0 && !ui.help && !state.pendingEvent && state.status === 'playing';
-  if (!running) {
-    carry = 0;
-    return;
-  }
-  carry += elapsed * ui.speed * HOURS_PER_SECOND_AT_1X;
+  if (!isRunning()) return;
+  carry += elapsed * hoursPerSecond();
   let hours = 0;
   while (carry >= 1 && hours < MAX_HOURS_PER_FRAME) {
     tick(state);
@@ -151,5 +167,7 @@ setInterval(() => {
   render();
 }, 100);
 
-createCityView(document.querySelector('#cityview'), () => state);
+setTickLength();
+createCityView(document.querySelector('#cityview'), () => state, gameHour);
+createGlider(document.body, view.GLIDE_FORMATS, tickMs, view.LIVE_FORMATS, gameHour);
 render();

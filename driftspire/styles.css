@@ -91,7 +91,8 @@ button.active { background: #1c2f52; border-color: var(--accent-2); }
 .speed { margin-left: auto; display: flex; gap: 0.3rem; }
 
 .bar { height: 6px; background: #1a2440; border-radius: 3px; overflow: hidden; }
-.bar .fill { height: 100%; background: var(--accent); transition: width 0.3s; }
+.bar .fill { height: 100%; background: var(--accent); transition: width var(--tick, 0.3s) linear; }
+@media (prefers-reduced-motion: reduce) { .bar .fill { transition: none; } }
 .bar.hull .fill { background: var(--good); }
 .bar.danger .fill { background: var(--bad); }
 .bar.travel .fill { background: var(--accent-2); }

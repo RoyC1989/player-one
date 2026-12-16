@@ -37,6 +37,25 @@ function amount(value, res) {
   return def?.decimals ? formatNumber(value, def.decimals) : formatNumber(Math.floor(value));
 }
 
+// Numbers that glide between ticks (see glide.js): the format names used in data-glide.
+export const GLIDE_FORMATS = {
+  energy: formatEnergy,
+  ceil: (v) => String(Math.ceil(v)),
+  count: (v) => formatNumber(Math.floor(v)),
+  tenths: (v) => formatNumber(v, 1),
+};
+// Text that follows the continuous game time every frame (data-live), not the last tick.
+export const LIVE_FORMATS = {
+  // The time of day, with the minutes running in 10-minute steps between ticks.
+  clock: (hour) => `${d.clockOf(Math.floor(hour)).slice(0, 3)}${Math.floor((hour % 1) * 6)}0`,
+};
+const glide = (format, value, text) => `<span data-glide="${format}" data-to="${value}">${text}</span>`;
+
+function glideAmount(value, res) {
+  const def = RESOURCES.find((r) => r.id === res);
+  return glide(def?.decimals ? 'tenths' : 'count', value, amount(value, res));
+}
+
 function costText(s, cost) {
   return Object.entries(cost).map(([res, n]) => {
     const have = res === 'energy' ? s.energy : s.resources[res];
@@ -77,7 +96,7 @@ function resourceChip(s, r, holds, nextHolds) {
   return `<div class="res ${o.tone}" data-key="${r.id}" title="${esc(r.hint)}">
       <span class="k">${r.label}</span>
       ${finite ? bar(s.resources[r.id] / cap, 'res') : ''}
-      <span class="v">${amount(s.resources[r.id], r.id)}${finite ? `<small> / ${formatNumber(cap)}${r.unit ? ` ${r.unit}` : ''}</small>${next}` : ''}</span>
+      <span class="v">${glideAmount(s.resources[r.id], r.id)}${finite ? `<small> / ${formatNumber(cap)}${r.unit ? ` ${r.unit}` : ''}</small>${next}` : ''}</span>
       <span class="eta">${o.text}</span>
     </div>`;
 }
@@ -96,18 +115,18 @@ export function topBar(s, ui) {
   const nextHolds = preview ? MODULES.storage.value(s.modules.storage + 1) : null;
   return `<div class="top-row">
     <div class="brand">DRIFTSPIRE</div>
-    <div class="stat"><span class="k">Day ${d.dayOf(s.hour)}</span><span class="v">${d.clockOf(s.hour)}</span></div>
+    <div class="stat"><span class="k">Day ${d.dayOf(s.hour)}</span><span class="v"><span data-live="clock">${d.clockOf(s.hour)}</span></span></div>
     <div class="stat wide" title="Stored energy / capacity">
       <span class="k">Energy</span>${bar(s.energy / cap, 'energy')}
-      <span class="v">${formatEnergy(s.energy)} / ${formatEnergy(cap)}
+      <span class="v">${glide('energy', s.energy, formatEnergy(s.energy))} / ${formatEnergy(cap)}
         ${s.lastHour ? `<small class="${net >= 0 ? 'up' : 'down'}">${signed(net)}/h</small>` : ''}</span>
     </div>
     <div class="stat">
       <span class="k">Hull</span>${bar(s.hull / d.maxHull(s), s.hull < 40 ? 'danger' : 'hull')}
-      <span class="v">${Math.ceil(s.hull)} / ${d.maxHull(s)}</span>
+      <span class="v">${glide('ceil', s.hull, Math.ceil(s.hull))} / ${d.maxHull(s)}</span>
     </div>
     <div class="stat" title="Awake crew; the rest sleep in cryo">
-      <span class="k">Crew</span><span class="v">${formatNumber(Math.floor(s.crew))} <small class="muted">+${formatCompact(s.sleepers)} asleep</small></span>
+      <span class="k">Crew</span><span class="v">${glide('count', s.crew, formatNumber(Math.floor(s.crew)))} <small class="muted">+${formatCompact(s.sleepers)} asleep</small></span>
     </div>
     <div class="warnings">${warnings.map((w) => `<span class="warn-chip">${w}</span>`).join('')}</div>
     <div class="speed" role="group" aria-label="Game speed">

@@ -3,7 +3,8 @@
 // hazards bounce off the shield (or hit the city when that shield is dark).
 // Pure decoration: it only reads the game state, through derive.js.
 import * as d from '../engine/derive.js';
-import { HAZARD_KEYS } from '../engine/data.js';
+import { HAZARD_KEYS, RATES } from '../engine/data.js';
+import { skyAt, tripProgress } from './timing.js';
 
 const FRAME_MS = 1000 / 30; // 30 fps is plenty and keeps the CPU calm
 const MAX_PARTICLES = 160;
@@ -48,8 +49,9 @@ function mix(a, b, t) {
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
 const rand = (a, b) => a + Math.random() * (b - a);
 
-// Everything the drawing needs, read from the game once per frame.
-function readScene(s) {
+// Everything the drawing needs, read from the game once per frame. `hour` is the game time
+// with the fraction of the current hour, so motion is smooth between ticks.
+function readScene(s, hour) {
   const ctx = d.context(s);
   const system = d.currentSystem(s);
   const planet = d.currentPlanet(s);
@@ -72,7 +74,9 @@ function readScene(s) {
     star: system.star,
     planet,
     target,
-    progress: s.travel ? 1 - s.travel.hoursLeft / s.travel.totalHours : 0,
+    progress: s.travel
+      ? tripProgress(s.travel.hoursLeft, s.travel.totalHours, hour - s.hour, unpaid.includes('drive') ? RATES.coastSpeed : 1)
+      : 0,
     coasting: unpaid.includes('drive'),
     hazards,
     guarded,
@@ -80,11 +84,11 @@ function readScene(s) {
     lit: clamp01(s.energy / d.capacity(s)),
     failing: unpaid.length > 0,
     teams: ctx === 'landed' ? d.teamsAssigned(s) : 0,
-    hour: s.hour,
+    hour,
   };
 }
 
-export function createCityView(canvas, getState) {
+export function createCityView(canvas, getState, getHour = () => getState().hour) {
   const g = canvas.getContext('2d');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const stars = Array.from({ length: 70 }, () => ({ x: Math.random(), y: Math.random(), z: rand(0.2, 1) }));
@@ -96,7 +100,7 @@ export function createCityView(canvas, getState) {
   let time = 0;
   let lastFrame = 0;
   let shield = 0;
-  let daylight = 0.8;
+  let sky = skyAt(12);
   let fade = 1;
   let flash = 0;
   let hit = 0;
@@ -174,19 +178,28 @@ export function createCityView(canvas, getState) {
     else if (air === 2) horizon = mix(horizon, '#c9d36a', 0.45);
     if (hot) horizon = mix(horizon, '#ff8a3c', hot * 0.5);
     if (cold) horizon = mix(horizon, '#bcd8ff', cold * 0.4);
+    // Dawn and dusk: a warm horizon and a violet sky while the sun is low.
+    if (air < 3 && sky.twilight > 0) {
+      horizon = mix(horizon, '#ff9a5a', 0.6 * sky.twilight);
+      top = mix(top, '#3b2f5c', 0.35 * sky.twilight);
+    }
     const gy = groundY();
-    const sky = g.createLinearGradient(0, 0, 0, gy);
-    sky.addColorStop(0, top);
-    sky.addColorStop(1, horizon);
-    g.fillStyle = sky;
+    const skyFill = g.createLinearGradient(0, 0, 0, gy);
+    skyFill.addColorStop(0, top);
+    skyFill.addColorStop(1, horizon);
+    g.fillStyle = skyFill;
     g.fillRect(0, 0, W, gy);
     // Night falls with the game clock; airless skies always show the stars.
-    drawStars(air >= 3 ? 0.9 : 1 - daylight);
-    const sunAngle = ((sc.hour % 24) - 6) / 12 * Math.PI;
-    if (daylight > 0.05) {
-      const sx = W * (0.15 + 0.7 * ((sc.hour % 24) - 6) / 12);
-      const sy = gy - Math.sin(sunAngle) * gy * 0.8;
-      glow(sx, sy, 40, sc.star.color, 0.9 * daylight);
+    drawStars(air >= 3 ? 0.9 : 1 - sky.daylight);
+    if (air < 3 && sky.twilight > 0) {
+      // Sunrise and sunset light up the horizon on the sun's side.
+      glow(W * (0.15 + 0.7 * Math.min(1, Math.max(0, sky.arc))), gy, W * 0.45, '#ffa060', 0.55 * sky.twilight);
+    }
+    if (sky.elevation > -0.2) {
+      // The sun crosses the sky on an arc from sunrise (left) to sunset (right).
+      const sx = W * (0.15 + 0.7 * sky.arc);
+      const sy = gy - sky.elevation * gy * 0.8;
+      glow(sx, sy, 40, sc.star.color, 0.9 * Math.max(sky.daylight, sky.twilight * 0.6));
       g.fillStyle = sc.star.color;
       g.beginPath();
       g.arc(sx, sy, 6, 0, Math.PI * 2);
@@ -230,7 +243,7 @@ export function createCityView(canvas, getState) {
       }
     }
     // Darkness after sunset.
-    g.fillStyle = `rgba(4,6,16,${0.55 * (1 - daylight)})`;
+    g.fillStyle = `rgba(4,6,16,${0.55 * (1 - sky.daylight)})`;
     g.fillRect(0, 0, W, H);
   }
 
@@ -517,20 +530,18 @@ export function createCityView(canvas, getState) {
     const dt = Math.min(0.1, (now - lastFrame) / 1000) * (reduced ? 0.3 : 1);
     lastFrame = now;
     time += dt;
-    const sc = readScene(getState());
-    const targetDay = clamp01(0.5 + 0.8 * Math.sin((((sc.hour % 24) - 6) / 24) * Math.PI * 2));
+    const sc = readScene(getState(), getHour());
+    sky = skyAt(sc.hour);
     if (sc.key !== sceneKey) {
       // A new place: fade in (not on page load), flash after a fold, and start
-      // with the shield and daylight already where they belong.
+      // with the shield already where it belongs.
       if (systemId !== null && sc.systemId !== systemId) flash = 1;
       fade = sceneKey ? 1 : 0;
       sceneKey = sc.key;
       systemId = sc.systemId;
       particles = [];
-      daylight = targetDay;
       shield = sc.shieldUp ? 1 : 0;
     }
-    daylight += (targetDay - daylight) * Math.min(1, dt * 0.8);
     shield += Math.sign((sc.shieldUp ? 1 : 0) - shield) * Math.min(Math.abs((sc.shieldUp ? 1 : 0) - shield), SHIELD_SPEED * dt);
     hit = Math.max(0, hit - dt * 1.5);
 
