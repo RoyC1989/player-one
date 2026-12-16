@@ -1,0 +1,14 @@
+{
+  "name": "player-one",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Player One: Roy's browser games, in one place.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node scripts/serve.js",
+    "test": "node --test \"test/**/*.test.js\""
+  }
+}

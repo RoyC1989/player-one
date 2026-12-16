@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="The games Roy is making, playable in your browser.">
+  <meta name="theme-color" content="#0b0e17">
+  <title>Player One</title>
+  <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="stars far" data-depth=".03" aria-hidden="true"></div>
+  <div class="stars near" data-depth=".08" aria-hidden="true"></div>
+  <div class="sky-wrap" data-depth=".16" aria-hidden="true">
+    <!-- Player One's backdrop: a constellation shaped like a game controller (see docs/DESIGN.md). -->
+    <svg class="sky" viewBox="0 0 600 340">
+      <g>
+        <line x1="60" y1="170" x2="120" y2="92"/><line x1="120" y1="92" x2="230" y2="80"/><line x1="230" y1="80" x2="300" y2="96"/>
+        <line x1="300" y1="96" x2="370" y2="80"/><line x1="370" y1="80" x2="480" y2="92"/><line x1="480" y1="92" x2="540" y2="170"/>
+        <line x1="540" y1="170" x2="560" y2="268"/><line x1="560" y1="268" x2="500" y2="300"/><line x1="500" y1="300" x2="430" y2="230"/>
+        <line x1="430" y1="230" x2="300" y2="214"/><line x1="300" y1="214" x2="170" y2="230"/><line x1="170" y1="230" x2="100" y2="300"/>
+        <line x1="100" y1="300" x2="40" y2="268"/><line x1="40" y1="268" x2="60" y2="170"/>
+        <line x1="150" y1="134" x2="150" y2="186"/><line x1="124" y1="160" x2="176" y2="160"/>
+      </g>
+      <circle cx="60" cy="170" r="2.2"/><circle class="twinkle" cx="120" cy="92" r="2.8"/><circle cx="230" cy="80" r="2"/>
+      <circle class="twinkle" cx="300" cy="96" r="3"/><circle cx="370" cy="80" r="2"/><circle class="twinkle" cx="480" cy="92" r="2.8"/>
+      <circle cx="540" cy="170" r="2.2"/><circle class="twinkle" cx="560" cy="268" r="3.2"/><circle cx="500" cy="300" r="2"/>
+      <circle cx="430" cy="230" r="1.8"/><circle class="twinkle" cx="300" cy="214" r="2.2"/><circle cx="170" cy="230" r="1.8"/>
+      <circle cx="100" cy="300" r="2"/><circle class="twinkle" cx="40" cy="268" r="3.2"/>
+      <circle cx="150" cy="134" r="1.8"/><circle cx="150" cy="186" r="1.8"/><circle cx="124" cy="160" r="1.8"/><circle cx="176" cy="160" r="1.8"/>
+      <circle class="button twinkle" cx="450" cy="136" r="3.4"/><circle class="button" cx="474" cy="160" r="3.4"/>
+      <circle class="button twinkle" cx="450" cy="184" r="3.4"/><circle class="button" cx="426" cy="160" r="3.4"/>
+      <circle cx="245" cy="190" r="1.4"/><circle cx="355" cy="190" r="1.4"/>
+    </svg>
+  </div>
+
+  <header class="bar">
+    <a class="brand" href="./"><img src="assets/logo.svg" alt="" width="30" height="30">Player One</a>
+    <a class="home" href="https://royc1989.github.io/">
+      <span class="home-text">Roy's corner of the universe</span>
+      <img class="avatar" src="assets/roy.svg" alt="" width="32" height="32">
+    </a>
+  </header>
+
+  <main class="wrap">
+    <div class="hello">
+      <h1>Press start, <span>player one</span>.</h1>
+      <p>The games I'm making, playable in your browser. Most are early prototypes: expect rough edges,
+        and saves that reset when a game changes a lot.</p>
+    </div>
+
+    <section aria-labelledby="games">
+      <h2 id="games">Games</h2>
+      <div class="games" id="game-list">
+        <div class="next"><strong>The next game</strong><span>Still on the drawing board.</span></div>
+      </div>
+    </section>
+
+    <footer>Part of <a href="https://royc1989.github.io/">Roy's corner of the universe</a>.</footer>
+  </main>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
