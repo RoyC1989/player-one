@@ -18,9 +18,11 @@ can see, and `README.md` for how games get here.
 - The `<game>/` folders are written by each game's deploy. Never edit them by hand.
 
 ## Publishing
-- The repo is **private** until the owner says to publish. Publishing means making it public and
-  turning on GitHub Pages. Ask first, every time something here would become public.
-- A game goes live only when the owner says so for that game.
+- The repo is **public** (since 2026-12-16) and GitHub Pages serves `main` as it is. Everything
+  merged here is live within a minute, so treat a merge as a publish.
+- A game goes live only when the owner says so for that game. Its own deploy Action then writes
+  its folder here (Driftspire: `.github/workflows/player-one.yml` in its repo, with a deploy key
+  that can write only to this repo).
 
 ## Git
 - Private repo `RoyC1989/player-one`. Work on a feature branch and open a PR. The owner merges,
