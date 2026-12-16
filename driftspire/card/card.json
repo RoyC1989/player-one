@@ -1,0 +1,12 @@
+{
+  "title": "Driftspire",
+  "status": "Prototype",
+  "pitch": "A flying city drifting home across the stars. Land on hostile worlds, keep the shields up, dig up anything that burns, and save enough energy to fold to the next star.",
+  "fact": "Home is 2,600,000 ly away",
+  "art": "art.svg",
+  "artAlt": "The Spire, a flying city, under its shield on a world at dusk",
+  "play": "Play",
+  "continue": "Continue voyage",
+  "saveSummary": true,
+  "updated": "2026-12-16"
+}

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A city-ship drifting home across the stars: gather, power up, fold onward.">
+  <title>Driftspire</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header id="topbar" class="topbar"></header>
+  <main class="layout">
+    <section id="city" class="panel city" aria-label="The city"></section>
+    <section id="location" class="panel location" aria-label="Location"></section>
+    <aside id="side" class="panel side" aria-label="City view, power and log">
+      <div class="cityview"><canvas id="cityview" aria-hidden="true"></canvas></div>
+      <div id="side-content"></div>
+    </aside>
+  </main>
+  <div id="modal" class="modal" hidden></div>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <noscript>Driftspire needs JavaScript.</noscript>
+  <script type="module" src="src/ui/main.js"></script>
+</body>
+</html>

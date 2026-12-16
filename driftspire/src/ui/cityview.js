@@ -1,0 +1,572 @@
+// The city view: a small animated canvas. The Spire is always in the middle; the world
+// around it changes with where it is, its shield rises and falls with the power, and
+// hazards bounce off the shield (or hit the city when that shield is dark).
+// Pure decoration: it only reads the game state, through derive.js.
+import * as d from '../engine/derive.js';
+import { HAZARD_KEYS } from '../engine/data.js';
+
+const FRAME_MS = 1000 / 30; // 30 fps is plenty and keeps the CPU calm
+const MAX_PARTICLES = 160;
+const SHIELD_SPEED = 1.2; // share of a full raise per second
+
+const SCENERY = {
+  temperate: { top: '#2b5c8f', horizon: '#9cc7e6', far: '#557f45', ground: '#3f6b33' },
+  ocean: { top: '#24507c', horizon: '#8fc1d9', far: '#2f6690', ground: '#1d4a70', water: true },
+  jungle: { top: '#25584a', horizon: '#9ed6a0', far: '#3a6d33', ground: '#24481f' },
+  desert: { top: '#8a5228', horizon: '#f0c27a', far: '#c99a5c', ground: '#b67d43' },
+  barren: { top: '#04050a', horizon: '#1a1d26', far: '#38373a', ground: '#4d4b4a' },
+  ice: { top: '#1b2c4a', horizon: '#a9c7e8', far: '#b5c9e0', ground: '#d6e3f2' },
+  ruins: { top: '#3d3c4c', horizon: '#a8a0a0', far: '#4b4540', ground: '#5f574f', ruins: true },
+};
+const GIANT_BANDS = [['#c9a27a', '#e0c49a', '#a57a55'], ['#7fa4c9', '#b8d2e8', '#56789e'], ['#b98fb0', '#e0c3d8', '#86607e']];
+const HAZARD_COLORS = { air: '#9fe6b8', radiation: '#e8e36a', thermal: '#ff9f5a', weather: '#8fb8ff', void: '#5ad1e6' };
+
+// [x, width, height] in city units (the platform is 200 wide); drawn outside in.
+const TOWERS = [[-82, 10, 18], [82, 10, 20], [-64, 13, 32], [64, 14, 30], [-43, 14, 50], [43, 12, 54],
+  [-22, 13, 72], [22, 12, 76], [0, 16, 118]];
+const WINDOWS = TOWERS.flatMap(([x, w, h], t) => {
+  const list = [];
+  for (let y = 8; y < h - 6; y += 7) {
+    for (const dx of [-w / 4, w / 4]) list.push({ x: x + dx, y, seed: hash(t * 131 + y * 7 + dx) });
+  }
+  return list;
+});
+
+function hash(n) {
+  const x = Math.sin(n * 12.9898) * 43758.5453;
+  return x - Math.floor(x);
+}
+
+function rgb(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+function mix(a, b, t) {
+  const [x, y] = [rgb(a), rgb(b)];
+  return `rgb(${x.map((v, i) => Math.round(v + (y[i] - v) * t)).join(',')})`;
+}
+const clamp01 = (v) => Math.max(0, Math.min(1, v));
+const rand = (a, b) => a + Math.random() * (b - a);
+
+// Everything the drawing needs, read from the game once per frame.
+function readScene(s) {
+  const ctx = d.context(s);
+  const system = d.currentSystem(s);
+  const planet = d.currentPlanet(s);
+  const last = s.lastHour;
+  const unshielded = last?.unshielded ?? [];
+  const unpaid = last?.unpaid ?? [];
+  let kind = ctx === 'hop' ? 'cruise' : ctx === 'space' ? 'drift' : planet.skim ? 'orbit' : 'surface';
+  const hazards = {};
+  if (ctx === 'landed') {
+    for (const h of HAZARD_KEYS) if (planet.hazards[h]) hazards[h] = planet.hazards[h];
+  }
+  const guarded = (h) => (h === 'void' ? !unpaid.includes('void') : s.shields[h] && !unshielded.includes(h));
+  const shieldUp = ctx === 'landed' ? Object.keys(hazards).some(guarded) : guarded('void');
+  const target = s.travel ? system.planets[s.travel.to.planet] : null;
+  if (kind === 'surface' && !SCENERY[planet.type]) kind = 'drift';
+  return {
+    kind,
+    key: `${system.id}:${s.location.planet}:${ctx}`,
+    systemId: system.id,
+    star: system.star,
+    planet,
+    target,
+    progress: s.travel ? 1 - s.travel.hoursLeft / s.travel.totalHours : 0,
+    coasting: unpaid.includes('drive'),
+    hazards,
+    guarded,
+    shieldUp,
+    lit: clamp01(s.energy / d.capacity(s)),
+    failing: unpaid.length > 0,
+    teams: ctx === 'landed' ? d.teamsAssigned(s) : 0,
+    hour: s.hour,
+  };
+}
+
+export function createCityView(canvas, getState) {
+  const g = canvas.getContext('2d');
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const stars = Array.from({ length: 70 }, () => ({ x: Math.random(), y: Math.random(), z: rand(0.2, 1) }));
+  const clouds = Array.from({ length: 5 }, () => ({ x: Math.random(), y: rand(0.08, 0.4), w: rand(0.12, 0.28) }));
+  let particles = [];
+  let ripples = [];
+  let W = 0;
+  let H = 0;
+  let time = 0;
+  let lastFrame = 0;
+  let shield = 0;
+  let daylight = 0.8;
+  let fade = 1;
+  let flash = 0;
+  let hit = 0;
+  let sceneKey = '';
+  let systemId = null;
+
+  function resize() {
+    const rect = canvas.getBoundingClientRect();
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    W = rect.width;
+    H = rect.height;
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  new ResizeObserver(resize).observe(canvas);
+  resize();
+
+  // ---- layout -------------------------------------------------------------
+  const groundY = () => H * 0.8;
+  function cityBox(sc) {
+    const scale = Math.min(W / 200 * 0.42, H / 175 * 0.72);
+    const flying = sc.kind !== 'surface';
+    // Landed: a half dome over the city. Flying: a whole bubble around it.
+    if (!flying) {
+      const baseY = groundY() - 4;
+      return { cx: W / 2, baseY, scale, domeY: baseY, rx: 120 * scale, ry: 165 * scale, full: false };
+    }
+    const baseY = H * 0.68 + Math.sin(time * 1.3) * 3;
+    return { cx: W / 2, baseY, scale, domeY: baseY - 62 * scale, rx: 130 * scale, ry: 100 * scale, full: true };
+  }
+
+  // ---- backgrounds ----------------------------------------------------------
+  function drawStars(alpha, speed = 0, streak = 0) {
+    if (alpha <= 0.02) return;
+    g.fillStyle = '#ffffff';
+    g.strokeStyle = 'rgba(220,235,255,0.8)';
+    for (const st of stars) {
+      st.x = (st.x - speed * st.z * 0.016 + 1) % 1;
+      const x = st.x * W;
+      const y = st.y * H;
+      g.globalAlpha = alpha * st.z;
+      if (streak > 0) {
+        g.lineWidth = st.z;
+        g.beginPath();
+        g.moveTo(x, y);
+        g.lineTo(x + streak * st.z, y);
+        g.stroke();
+      } else {
+        g.fillRect(x, y, st.z * 1.4, st.z * 1.4);
+      }
+    }
+    g.globalAlpha = 1;
+  }
+
+  function glow(x, y, r, color, alpha = 1) {
+    const grd = g.createRadialGradient(x, y, 0, x, y, r);
+    grd.addColorStop(0, color);
+    grd.addColorStop(1, 'rgba(0,0,0,0)');
+    g.globalAlpha = alpha;
+    g.fillStyle = grd;
+    g.fillRect(x - r, y - r, r * 2, r * 2);
+    g.globalAlpha = 1;
+  }
+
+  function drawSurface(sc) {
+    const p = sc.planet;
+    const look = SCENERY[p.type];
+    const air = p.hazards.air;
+    const hot = p.tempC > 60 ? clamp01((p.tempC - 60) / 120) : 0;
+    const cold = p.tempC < -60 ? clamp01((-60 - p.tempC) / 120) : 0;
+    let top = look.top;
+    let horizon = look.horizon;
+    if (air >= 3) [top, horizon] = ['#020309', '#141722'];
+    else if (air === 2) horizon = mix(horizon, '#c9d36a', 0.45);
+    if (hot) horizon = mix(horizon, '#ff8a3c', hot * 0.5);
+    if (cold) horizon = mix(horizon, '#bcd8ff', cold * 0.4);
+    const gy = groundY();
+    const sky = g.createLinearGradient(0, 0, 0, gy);
+    sky.addColorStop(0, top);
+    sky.addColorStop(1, horizon);
+    g.fillStyle = sky;
+    g.fillRect(0, 0, W, gy);
+    // Night falls with the game clock; airless skies always show the stars.
+    drawStars(air >= 3 ? 0.9 : 1 - daylight);
+    const sunAngle = ((sc.hour % 24) - 6) / 12 * Math.PI;
+    if (daylight > 0.05) {
+      const sx = W * (0.15 + 0.7 * ((sc.hour % 24) - 6) / 12);
+      const sy = gy - Math.sin(sunAngle) * gy * 0.8;
+      glow(sx, sy, 40, sc.star.color, 0.9 * daylight);
+      g.fillStyle = sc.star.color;
+      g.beginPath();
+      g.arc(sx, sy, 6, 0, Math.PI * 2);
+      g.fill();
+    }
+    if (air < 3) {
+      g.fillStyle = 'rgba(255,255,255,0.18)';
+      for (const c of clouds) {
+        c.x = (c.x + 0.0004 * (1 + p.hazards.weather)) % 1.3;
+        const x = c.x * W * 1.3 - W * 0.15;
+        g.beginPath();
+        g.ellipse(x, c.y * gy, c.w * W, 6, 0, 0, Math.PI * 2);
+        g.fill();
+      }
+    }
+    // Far hills, with broken pillars on a ruined world.
+    g.fillStyle = look.far;
+    g.beginPath();
+    g.moveTo(0, gy);
+    for (let x = 0; x <= W; x += 8) {
+      g.lineTo(x, gy - 10 - 8 * Math.sin(x * 0.03 + p.orbit * 5) - 6 * Math.sin(x * 0.011 + 2));
+    }
+    g.lineTo(W, gy);
+    g.fill();
+    if (look.ruins) {
+      for (let i = 0; i < 6; i++) {
+        const x = W * (0.06 + i * 0.17);
+        g.fillRect(x, gy - 22 - (i % 3) * 7, 4, 22 + (i % 3) * 7);
+      }
+    }
+    g.fillStyle = look.ground;
+    g.fillRect(0, gy, W, H - gy);
+    if (look.water) {
+      g.strokeStyle = 'rgba(200,230,255,0.25)';
+      g.lineWidth = 1;
+      for (let row = 0; row < 4; row++) {
+        g.beginPath();
+        const y = gy + 6 + row * 9;
+        for (let x = 0; x <= W; x += 6) g.lineTo(x, y + Math.sin(x * 0.08 + time * 1.5 + row) * 1.5);
+        g.stroke();
+      }
+    }
+    // Darkness after sunset.
+    g.fillStyle = `rgba(4,6,16,${0.55 * (1 - daylight)})`;
+    g.fillRect(0, 0, W, H);
+  }
+
+  function drawOrbit(sc) {
+    g.fillStyle = '#03050b';
+    g.fillRect(0, 0, W, H);
+    drawStars(0.9, 0.05);
+    glow(W * 0.1, H * 0.15, 60, sc.star.color, 0.5);
+    const bands = GIANT_BANDS[sc.systemId % GIANT_BANDS.length];
+    const r = H * 1.3;
+    const cy = H * 0.8 + r * 0.82;
+    g.save();
+    g.beginPath();
+    g.arc(W / 2, cy, r, 0, Math.PI * 2);
+    g.clip();
+    const top = cy - r;
+    for (let i = 0; i < 14; i++) {
+      g.fillStyle = bands[i % bands.length];
+      const y = top + i * 9 + Math.sin(time * 0.3 + i) * 2;
+      g.fillRect(0, y, W, 10);
+    }
+    g.restore();
+    glow(W / 2, top, W * 0.7, 'rgba(255,255,255,0.12)');
+  }
+
+  function drawCruise(sc) {
+    g.fillStyle = '#03050b';
+    g.fillRect(0, 0, W, H);
+    const speed = sc.coasting ? 0.4 : 2;
+    drawStars(0.9, reduced ? 0 : speed, reduced ? 0 : speed * 6);
+    if (sc.target) {
+      // The destination swells on the right as the city closes in.
+      const look = SCENERY[sc.target.type];
+      const color = look?.ground ?? GIANT_BANDS[sc.systemId % GIANT_BANDS.length][0];
+      const r = 6 + 34 * sc.progress;
+      g.fillStyle = color;
+      g.beginPath();
+      g.arc(W * 0.88, H * 0.25, r, 0, Math.PI * 2);
+      g.fill();
+      glow(W * 0.88, H * 0.25, r * 1.6, 'rgba(180,210,255,0.25)');
+    }
+  }
+
+  function drawDrift(sc) {
+    g.fillStyle = '#03050b';
+    g.fillRect(0, 0, W, H);
+    drawStars(0.9, 0.08);
+    glow(W * 0.12, H * 0.2, 70, sc.star.color, 0.7);
+    g.fillStyle = sc.star.color;
+    g.beginPath();
+    g.arc(W * 0.12, H * 0.2, 4, 0, Math.PI * 2);
+    g.fill();
+  }
+
+  // ---- the city -------------------------------------------------------------
+  function drawCity(sc, box) {
+    const { cx, baseY, scale } = box;
+    g.save();
+    g.translate(cx, baseY);
+    g.scale(scale, scale);
+    if (sc.kind === 'cruise' && !sc.coasting) glow(-100, -4, 40, 'rgba(120,200,255,0.9)', 0.8);
+    if (sc.kind !== 'surface') glow(0, 10, 80, 'rgba(90,209,230,0.5)', 0.35);
+    // Platform.
+    g.fillStyle = '#26324d';
+    g.beginPath();
+    g.ellipse(0, 0, 100, 12, 0, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = '#3a4a6c';
+    g.beginPath();
+    g.ellipse(0, -3, 96, 8, 0, 0, Math.PI * 2);
+    g.fill();
+    // Towers.
+    for (const [x, w, h] of TOWERS) {
+      const grd = g.createLinearGradient(x - w / 2, 0, x + w / 2, 0);
+      grd.addColorStop(0, '#8ea2c4');
+      grd.addColorStop(1, '#3f5072');
+      g.fillStyle = grd;
+      g.beginPath();
+      g.moveTo(x - w / 2, -3);
+      g.lineTo(x - w / 2, -h);
+      g.lineTo(x, -h - (x === 0 ? 26 : 5));
+      g.lineTo(x + w / 2, -h);
+      g.lineTo(x + w / 2, -3);
+      g.fill();
+    }
+    // Windows light up with the stored energy.
+    const lit = 0.15 + 0.85 * sc.lit;
+    for (const win of WINDOWS) {
+      if (win.seed > lit) continue;
+      const flicker = sc.failing && hash(win.seed * 99 + Math.floor(time * 4)) < 0.35;
+      g.fillStyle = flicker ? '#3a3f55' : win.seed > lit - 0.08 ? '#c9b77a' : '#ffe9a8';
+      g.fillRect(win.x - 1, -3 - win.y - 2, 2, 2.4);
+    }
+    // Beacon on the spire.
+    const pulse = 0.5 + 0.5 * Math.sin(time * 3);
+    glow(0, -146, 10 + pulse * 6, sc.failing ? 'rgba(255,90,90,1)' : 'rgba(90,209,230,1)', 0.9);
+    g.restore();
+    if (hit > 0) glow(cx, baseY - 40 * scale, 80 * scale, 'rgba(255,70,50,0.9)', hit * 0.6);
+  }
+
+  function drawDrones(sc, box) {
+    if (!sc.teams || sc.kind !== 'surface') return;
+    g.fillStyle = '#e8f4ff';
+    for (let i = 0; i < sc.teams; i++) {
+      const side = i % 2 ? 1 : -1;
+      const t = (time * 0.12 + i * 0.37) % 1;
+      const p = 0.5 - 0.5 * Math.cos(t * Math.PI * 2);
+      const x = box.cx + side * (box.rx * 0.5 + p * (W * 0.42 - box.rx * 0.5) * (0.6 + 0.4 * ((i * 0.618) % 1)));
+      const y = box.baseY - 10 - Math.sin(p * Math.PI) * 14 + p * 6;
+      g.fillRect(x - 1, y - 1, 2.5, 2.5);
+    }
+  }
+
+  function drawShield(sc, box) {
+    if (shield <= 0.01) return;
+    const e = 1 - (1 - shield) ** 3;
+    const rx = box.rx * (0.75 + 0.25 * e);
+    const ry = box.ry * e;
+    const color = sc.kind === 'surface' || sc.kind === 'orbit'
+      ? HAZARD_COLORS[Object.keys(sc.hazards).find((h) => sc.guarded(h)) ?? 'void']
+      : HAZARD_COLORS.void;
+    const [r, gg, b] = rgb(color);
+    g.save();
+    g.beginPath();
+    if (box.full) g.ellipse(box.cx, box.domeY, rx, ry, 0, 0, Math.PI * 2);
+    else g.ellipse(box.cx, box.domeY, rx, ry, 0, Math.PI, Math.PI * 2);
+    const grd = g.createRadialGradient(box.cx, box.domeY, 0, box.cx, box.domeY, Math.max(rx, ry));
+    grd.addColorStop(0, `rgba(${r},${gg},${b},0.02)`);
+    grd.addColorStop(0.85, `rgba(${r},${gg},${b},${0.10 * shield})`);
+    grd.addColorStop(1, `rgba(${r},${gg},${b},${0.28 * shield})`);
+    g.fillStyle = grd;
+    g.fill();
+    g.strokeStyle = `rgba(${r},${gg},${b},${(0.45 + 0.15 * Math.sin(time * 2)) * shield})`;
+    g.lineWidth = 1.2;
+    g.stroke();
+    g.restore();
+  }
+
+  // ---- hazards ----------------------------------------------------------------
+  function spawn(sc, box, dt) {
+    const add = (rate, make) => {
+      let n = rate * dt;
+      while (n > 0 && particles.length < MAX_PARTICLES) {
+        if (n >= 1 || Math.random() < n) particles.push(make());
+        n -= 1;
+      }
+    };
+    const hz = sc.hazards;
+    if (hz.weather) {
+      add(18 * hz.weather, () => ({ h: 'weather', kind: 'rain', x: rand(-W * 0.2, W), y: -5, vx: 40 + 30 * hz.weather, vy: 260, size: 6 + 2 * hz.weather }));
+      if (hz.weather >= 2 && Math.random() < 0.15 * hz.weather * dt) {
+        particles.push({ h: 'weather', kind: 'bolt', x: W / 2 + rand(-W * 0.3, W * 0.3), y: -5, vx: 0, vy: 900, size: 3 });
+      }
+    }
+    if (hz.radiation) {
+      add(3 * hz.radiation, () => {
+        const a = rand(-0.3, 0.3);
+        return { h: 'radiation', kind: 'spark', x: rand(0, W * 0.3), y: rand(0, H * 0.2), vx: 120 * Math.cos(a), vy: 70 + 40 * Math.sin(a), size: 2 };
+      });
+    }
+    if (hz.thermal && sc.kind === 'surface') {
+      const cold = sc.planet.tempC < 0;
+      add(5 * hz.thermal, () => (cold
+        ? { h: 'thermal', kind: 'snow', x: rand(0, W), y: -4, vx: rand(-10, 10), vy: 30 + 10 * hz.thermal, size: 1.6 }
+        : ember(box, hz.thermal)));
+    }
+    if (hz.air && hz.air < 3) {
+      add(1.5 * hz.air, () => ({ h: 'air', kind: 'haze', x: -20, y: rand(H * 0.25, H * 0.75), vx: 25, vy: rand(-4, 4), size: rand(8, 16) }));
+    }
+    if (sc.kind === 'cruise' || sc.kind === 'drift') {
+      add(sc.kind === 'cruise' ? 1.6 : 0.6, () => ({ h: 'void', kind: 'rock', x: W + 5, y: rand(H * 0.2, H * 0.9), vx: -(140 + Math.random() * 80), vy: rand(-15, 15), size: 1.8 }));
+    }
+  }
+
+  // Embers rise from the ground beside the dome and drift in toward the city.
+  function ember(box, sev) {
+    const left = Math.random() < 0.5;
+    const x = left ? rand(0, box.cx - box.rx) : rand(box.cx + box.rx, W);
+    return { h: 'thermal', kind: 'ember', x, y: groundY(), vx: (left ? 1 : -1) * rand(10, 30), vy: -(25 + 10 * sev), size: 1.6 };
+  }
+
+  function inside(box, x, y, k = 1) {
+    const ry = box.ry * k;
+    const dy = y - box.domeY;
+    if (!box.full && dy > 0) return false;
+    return ((x - box.cx) / (box.rx * k)) ** 2 + (dy / ry) ** 2 < 1;
+  }
+
+  function stepParticles(sc, box, dt) {
+    const up = shield > 0.6;
+    const next = [];
+    for (const p of particles) {
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      if (p.x < -40 || p.x > W + 40 || p.y < -20 || p.y > H + 10) continue;
+      if (p.kind !== 'haze' && p.kind !== 'ember' && sc.kind === 'surface' && p.y > groundY()) continue;
+      if (p.deflected) {
+        next.push(p);
+        continue;
+      }
+      const blocked = up && sc.guarded(p.h);
+      if (blocked && inside(box, p.x, p.y)) {
+        if (p.kind !== 'rain' || Math.random() < 0.12) ripples.push({ x: p.x, y: p.y, t: 0, color: HAZARD_COLORS[p.h], big: p.kind === 'bolt' });
+        if (p.kind === 'haze') {
+          p.deflected = true; // the haze slides up and over the dome
+          p.vy = -30;
+          p.vx *= 0.6;
+          next.push(p);
+        }
+        continue;
+      }
+      if (!blocked && p.kind !== 'haze' && inside(box, p.x, p.y, 0.55)) {
+        hit = Math.min(1, hit + (p.kind === 'bolt' ? 1 : 0.25));
+        ripples.push({ x: p.x, y: p.y, t: 0, color: '#ff6b4a', big: p.kind === 'bolt' });
+        continue;
+      }
+      next.push(p);
+    }
+    particles = next;
+  }
+
+  function drawParticles() {
+    for (const p of particles) {
+      const color = HAZARD_COLORS[p.h];
+      switch (p.kind) {
+        case 'rain':
+          g.strokeStyle = 'rgba(190,215,255,0.55)';
+          g.lineWidth = 1;
+          g.beginPath();
+          g.moveTo(p.x, p.y);
+          g.lineTo(p.x - p.vx * 0.025, p.y - p.size);
+          g.stroke();
+          break;
+        case 'bolt': {
+          g.strokeStyle = '#f4f8ff';
+          g.lineWidth = 2;
+          g.beginPath();
+          let x = p.x;
+          g.moveTo(x, 0);
+          for (let y = 0; y < p.y; y += 12) {
+            x += rand(-8, 8);
+            g.lineTo(x, y);
+          }
+          g.stroke();
+          break;
+        }
+        case 'haze':
+          g.fillStyle = 'rgba(190,220,120,0.10)';
+          g.beginPath();
+          g.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+          g.fill();
+          break;
+        case 'snow':
+          g.fillStyle = 'rgba(240,248,255,0.85)';
+          g.fillRect(p.x, p.y, p.size, p.size);
+          break;
+        default:
+          g.fillStyle = color;
+          g.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+      }
+    }
+    const left = [];
+    for (const r of ripples) {
+      r.t += 1 / 30;
+      const life = r.big ? 0.6 : 0.4;
+      if (r.t > life) continue;
+      const k = r.t / life;
+      g.strokeStyle = r.color;
+      g.globalAlpha = 1 - k;
+      g.lineWidth = r.big ? 2 : 1.2;
+      g.beginPath();
+      g.arc(r.x, r.y, (r.big ? 16 : 7) * k + 1, 0, Math.PI * 2);
+      g.stroke();
+      g.globalAlpha = 1;
+      left.push(r);
+    }
+    ripples = left;
+  }
+
+  // ---- frame ------------------------------------------------------------------
+  function frame(now) {
+    requestAnimationFrame(frame);
+    if (now - lastFrame < FRAME_MS || !W || !H) return;
+    const dt = Math.min(0.1, (now - lastFrame) / 1000) * (reduced ? 0.3 : 1);
+    lastFrame = now;
+    time += dt;
+    const sc = readScene(getState());
+    const targetDay = clamp01(0.5 + 0.8 * Math.sin((((sc.hour % 24) - 6) / 24) * Math.PI * 2));
+    if (sc.key !== sceneKey) {
+      // A new place: fade in (not on page load), flash after a fold, and start
+      // with the shield and daylight already where they belong.
+      if (systemId !== null && sc.systemId !== systemId) flash = 1;
+      fade = sceneKey ? 1 : 0;
+      sceneKey = sc.key;
+      systemId = sc.systemId;
+      particles = [];
+      daylight = targetDay;
+      shield = sc.shieldUp ? 1 : 0;
+    }
+    daylight += (targetDay - daylight) * Math.min(1, dt * 0.8);
+    shield += Math.sign((sc.shieldUp ? 1 : 0) - shield) * Math.min(Math.abs((sc.shieldUp ? 1 : 0) - shield), SHIELD_SPEED * dt);
+    hit = Math.max(0, hit - dt * 1.5);
+
+    const box = cityBox(sc);
+    if (sc.kind === 'surface') drawSurface(sc);
+    else if (sc.kind === 'orbit') drawOrbit(sc);
+    else if (sc.kind === 'cruise') drawCruise(sc);
+    else drawDrift(sc);
+    spawn(sc, box, dt);
+    stepParticles(sc, box, dt);
+    drawDrones(sc, box);
+    drawCity(sc, box);
+    drawShield(sc, box);
+    drawParticles();
+
+    if (fade > 0) {
+      g.fillStyle = `rgba(3,5,11,${fade})`;
+      g.fillRect(0, 0, W, H);
+      fade = Math.max(0, fade - dt * 1.6);
+    }
+    if (flash > 0) {
+      // A fold: light streaks toward the middle, then a white flash fading out.
+      g.strokeStyle = `rgba(200,235,255,${flash})`;
+      g.lineWidth = 1.5;
+      for (let i = 0; i < 24; i++) {
+        const a = (i / 24) * Math.PI * 2 + time;
+        const r1 = (1 - flash) * W * 0.6;
+        g.beginPath();
+        g.moveTo(W / 2 + Math.cos(a) * r1, H / 2 + Math.sin(a) * r1);
+        g.lineTo(W / 2 + Math.cos(a) * (r1 + 40), H / 2 + Math.sin(a) * (r1 + 40));
+        g.stroke();
+      }
+      g.fillStyle = `rgba(235,245,255,${flash * 0.7})`;
+      g.fillRect(0, 0, W, H);
+      flash = Math.max(0, flash - dt * 0.9);
+    }
+  }
+  requestAnimationFrame(frame);
+}
