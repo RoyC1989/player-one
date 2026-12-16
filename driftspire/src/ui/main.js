@@ -97,8 +97,7 @@ document.addEventListener('click', (event) => {
   const result = ACTIONS[el.dataset.action]?.(el);
   if (result && !result.ok) toast(result.message);
   save();
-  createCityView(document.querySelector('#cityview'), () => state);
-render();
+  render();
 });
 
 // Hovering (or focusing) an upgrade shows its effect in the stats block.
@@ -109,8 +108,7 @@ function setPreview(event, entering) {
   const id = entering ? el.dataset.preview : null;
   if (ui.preview === id) return;
   ui.preview = id;
-  createCityView(document.querySelector('#cityview'), () => state);
-render();
+  render();
 }
 els.city.addEventListener('pointerover', (event) => setPreview(event, true));
 els.city.addEventListener('pointerout', (event) => setPreview(event, false));
@@ -121,8 +119,7 @@ document.addEventListener('keydown', (event) => {
   if (event.code !== 'Space' || event.target.closest('button, input, textarea')) return;
   event.preventDefault();
   ui.speed = ui.speed === 0 ? 1 : 0;
-  createCityView(document.querySelector('#cityview'), () => state);
-render();
+  render();
 });
 
 document.addEventListener('visibilitychange', () => {
@@ -151,8 +148,7 @@ setInterval(() => {
   }
   if (!hours) return;
   if (now - lastSave > SAVE_EVERY_MS || state.pendingEvent) save();
-  createCityView(document.querySelector('#cityview'), () => state);
-render();
+  render();
 }, 100);
 
 createCityView(document.querySelector('#cityview'), () => state);
