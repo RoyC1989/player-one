@@ -2,22 +2,21 @@
 // Actions return { ok, message } and only change the state when ok.
 import { createRng } from './rng.js';
 import {
-  RATES, MODULES, HAZARD_KEYS, HAZARDS, DEPOSITS, RESOURCES, LOG_LIMIT, HOME_DISTANCE_LY, HOME_NAME,
-  START_TEAMS, START_CREW, START_SLEEPERS,
+  RATES, MODULES, DEPOSITS, RESOURCES, LOG_LIMIT, HOME_DISTANCE_LY, HOME_NAME, SHIELD, PRESSURE,
+  HARROW, START_TEAMS, START_CREW, START_SLEEPERS, START_RESOURCES, orbitOnly,
 } from './data.js';
-import { formatEnergy } from './units.js';
+import { formatEnergy, formatNumber } from './units.js';
 import { generateGalaxy, clamp } from './generate.js';
 import { EVENTS, eventById } from './events.js';
 import * as d from './derive.js';
 
-export const SAVE_VERSION = 3;
+export const SAVE_VERSION = 4;
 export const SAVE_KEY = 'driftspire.save'; // browser storage; the Player One hub shares this web address
 
 const ok = (message = '') => ({ ok: true, message });
 const fail = (message) => ({ ok: false, message });
 
 const emptyAssignments = () => Object.fromEntries(Object.keys(DEPOSITS).map((k) => [k, 0]));
-const allShieldsOn = () => Object.fromEntries(HAZARD_KEYS.map((h) => [h, true]));
 
 export function addLog(s, text, tone = 'info') {
   s.log.unshift({ hour: s.hour, text, tone });
@@ -39,16 +38,18 @@ export function newGame(seed) {
     rngState: (seed ^ 0x9e3779b9) >>> 0,
     hour: 0,
     energy: 60e12,
-    resources: { ice: 200, ore: 150, food: 400, crystal: 2, salvage: 15, shards: 0 },
+    resources: { ...START_RESOURCES },
     hull: 100,
     crew: START_CREW,
     sleepers: START_SLEEPERS,
     modules: Object.fromEntries(Object.entries(MODULES).map(([id, m]) => [id, m.start])),
     galaxy,
     location: { system: galaxy.startId, planet: galaxy.startPlanet },
+    orbiting: false,
     travel: null,
     assignments: { ...emptyAssignments(), ...START_TEAMS },
-    shields: allShieldsOn(),
+    shield: { load: 0, strain: 0 },
+    threat: null,
     pendingEvent: null,
     alerts: {},
     log: [],
@@ -58,25 +59,25 @@ export function newGame(seed) {
     stats: { lyTraveled: 0, systemsVisited: 1, energyProduced: 0 },
   };
   galaxy.systems[galaxy.startId].visited = true;
+  s.shield.load = d.sumPressure(d.pressureSources(s));
   const start = d.currentPlanet(s);
   // The log shows newest first, so the intro is added last line first.
-  addLog(s, 'Teams are on the ice and ore. Grow the capacitors until they hold a fold.', 'story');
+  addLog(s, 'Teams are on the ice and ore. The refinery turns ice into deuterium for the reactor.', 'story');
   addLog(s, `Home: ${HOME_NAME}, ${HOME_DISTANCE_LY.toLocaleString('en-US')} light-years away. Each light-year costs ${formatEnergy(d.drive(s).perLy)}.`, 'story');
-  addLog(s, `The Spire wakes on ${start.name}. Its Heartstone is dark.`, 'story');
+  addLog(s, `The Spire wakes on ${start.name}. Its Heartstone is nearly dark.`, 'story');
   return s;
 }
 
 // ---- one hour ------------------------------------------------------------
 
 function gather(s, report, rng) {
+  if (!d.canGather(s)) return;
   const planet = d.currentPlanet(s);
-  if (s.travel || !planet) return;
-  const airPenalty = s.shields.air ? 0 : HAZARDS.air.gatherPenalty * planet.hazards.air;
-  const mult = d.gatherMult(s) * (1 - airPenalty) * (planet.skim ? RATES.skimFactor : 1);
+  const mult = d.gatherMult(s);
   for (const [res, teams] of Object.entries(s.assignments)) {
     if (!teams) continue;
     const into = DEPOSITS[res].into;
-    const endless = planet.skim && res === 'ice';
+    const endless = planet.skim && res === 'gas';
     // Take only what fits in the holds; the rest stays in the ground for later.
     const amount = Math.min(teams * RATES.gather[res] * mult, d.freeSpace(s, into), endless ? Infinity : planet.deposits[res] ?? 0);
     if (!endless) planet.deposits[res] -= amount;
@@ -95,17 +96,28 @@ function gather(s, report, rng) {
   }
 }
 
+// The refinery pulls deuterium out of ice while the tank has room.
+function refine(s, report) {
+  const r = d.refinery(s);
+  const perTon = RATES.deuteriumPerTon * r.recovery;
+  const tons = Math.max(0, Math.min(s.resources.ice, r.ice, d.freeSpace(s, 'deuterium') / perTon));
+  s.resources.ice -= tons;
+  s.resources.deuterium += tons * perTon;
+  report.refined = tons;
+}
+
+// Solar first (it's free), then the reactor burns only what the Heartstone has room for.
 function produce(s, report, upkeep) {
   const solar = d.solarOutput(s);
   const r = d.reactor(s);
   const room = d.capacity(s) - s.energy - solar + upkeep;
-  const tons = Math.max(0, Math.min(s.resources.ice, r.throughput, room / r.yieldPerTon));
-  s.resources.ice -= tons;
-  s.energy += solar + tons * r.yieldPerTon;
+  const kg = Math.max(0, Math.min(s.resources.deuterium, r.burn, room / r.yieldPerKg));
+  s.resources.deuterium -= kg;
+  s.energy += solar + kg * r.yieldPerKg;
   report.produced.solar = solar;
-  report.produced.reactor = tons * r.yieldPerTon;
-  report.burned = tons;
-  s.stats.energyProduced += solar + tons * r.yieldPerTon;
+  report.produced.reactor = kg * r.yieldPerKg;
+  report.burned = kg;
+  s.stats.energyProduced += solar + kg * r.yieldPerKg;
 }
 
 function pay(s, report, items) {
@@ -119,22 +131,21 @@ function pay(s, report, items) {
   }
 }
 
-function applyHazards(s, report) {
-  if (report.unpaid.includes('life')) s.crew *= 1 - RATES.hungerLoss;
-  if (d.context(s) === 'landed') {
-    const planet = d.currentPlanet(s);
-    for (const h of HAZARD_KEYS) {
-      const sev = planet.hazards[h];
-      if (!sev || (s.shields[h] && !report.unpaid.includes(h))) continue;
-      s.hull -= (HAZARDS[h].hull ?? 0) * sev;
-      s.crew -= s.crew * ((HAZARDS[h].crewPct ?? 0) / 100) * sev;
-      report.unshielded.push(h);
-    }
-  } else if (report.unpaid.includes('void')) {
-    s.hull -= RATES.unpoweredVoidHull;
-    report.unshielded.push('void');
+// Whatever the shield can't hold gets through: all of it if the shield is unpowered.
+function applyPressure(s, report) {
+  const down = report.unpaid.includes('shield');
+  const over = down ? s.shield.load : d.overload(s, s.shield.load, s.shield.strain);
+  report.over = over;
+  if (over > 0) {
+    s.hull -= SHIELD.bleedHull * over;
+    s.crew -= s.crew * SHIELD.bleedCrew * over;
   }
+  if (!down) s.shield.strain = d.nextStrain(s, s.shield.strain, s.shield.load);
+  const planet = d.currentPlanet(s);
+  if (!s.travel && planet?.corona) s.hull -= RATES.coronaHull;
+  if (report.unpaid.includes('life')) s.crew *= 1 - RATES.hungerLoss;
   alert(s, 'power', report.unpaid.length > 0, 'Power is failing! Systems going dark.', 'Power restored.');
+  alert(s, 'overload', !down && over > 0, 'The shield is overloaded: pressure is getting through.', 'The shield holds again.');
 }
 
 function feed(s, report) {
@@ -157,16 +168,49 @@ function feed(s, report) {
   alert(s, 'food', starving, 'The food is gone. People are starving.', 'Food is back.');
 }
 
-function advanceTravel(s, report) {
-  if (!s.travel) return;
-  // Without drive power the city coasts on its momentum, at reduced speed.
-  s.travel.hoursLeft -= report.unpaid.includes('drive') ? RATES.coastSpeed : 1;
-  if (s.travel.hoursLeft > 0) return;
-  s.location = { ...s.travel.to };
+// Losses are replaced from cryo a few at a time, up to the staff the city needs, but only
+// while everyone awake is fed and powered.
+function replaceCrew(s, report) {
+  if (s.alerts.food || report.unpaid.includes('life')) return;
+  report.woken = wake(s, Math.min(RATES.crewReplace, Math.max(0, Math.floor(d.crewNeed(s) - s.crew))));
+}
+
+// The Harrow fire until their ammunition runs out or the city's Defense destroys them.
+function fight(s) {
+  const t = s.threat;
+  if (!t) return;
+  t.hull -= d.moduleValue(s, 'defense') * HARROW.damagePerDefense;
+  t.ammo -= 1;
+  if (t.hull <= 0) {
+    const salvage = t.startShips * HARROW.salvagePerShip;
+    s.resources.salvage += salvage;
+    addLog(s, `The Harrow hunters are destroyed. Salvage +${salvage}.`, 'good');
+    s.threat = null;
+  } else if (t.ammo <= 0) {
+    addLog(s, 'Out of ammunition, the Harrow break off.', 'good');
+    s.threat = null;
+  } else {
+    t.ships = Math.ceil(t.hull / HARROW.hullPerShip);
+  }
+}
+
+function advanceTravel(s, report, rng) {
+  const t = s.travel;
+  if (!t) return;
+  // Without drive power a hop coasts on its momentum, at reduced speed.
+  t.hoursLeft -= t.kind === 'hop' && report.unpaid.includes('drive') ? RATES.coastSpeed : 1;
+  if (t.hoursLeft > 0) return;
   s.travel = null;
-  s.shields = allShieldsOn();
+  if (t.kind === 'fold') {
+    s.location = { system: t.to.system, planet: null };
+    addLog(s, `Out of the fold at ${d.currentSystem(s).name}.`, 'story');
+    arriveBy(s, t.ly, rng);
+    return;
+  }
+  s.location = { ...t.to };
+  s.orbiting = false;
   const planet = d.currentPlanet(s);
-  addLog(s, planet.skim ? `In orbit of ${planet.name}.` : `Landed on ${planet.name}.`);
+  addLog(s, orbitOnly(planet) ? `In orbit: ${planet.name}.` : `Landed on ${planet.name}.`);
 }
 
 function rollEvent(s, rng, where) {
@@ -179,7 +223,7 @@ function rollEvent(s, rng, where) {
 }
 
 function maybeEvent(s, rng, where = d.context(s)) {
-  if (s.status !== 'playing' || s.hour < RATES.eventGraceHours) return;
+  if (s.status !== 'playing' || s.hour < RATES.eventGraceHours || s.pendingEvent) return;
   if (rng.chance(RATES.eventChance[where])) rollEvent(s, rng, where);
 }
 
@@ -202,19 +246,35 @@ export function tick(s, { events = true } = {}) {
   if (s.status !== 'playing' || s.pendingEvent) return;
   const rng = createRng(s.rngState);
   const before = { ...s.resources };
-  const report = { gathered: {}, produced: {}, spent: {}, unpaid: [], unshielded: [], full: [], burned: 0, delta: {} };
+  const report = {
+    gathered: {}, produced: {}, spent: {}, unpaid: [], full: [], burned: 0, refined: 0, woken: 0, delta: {},
+    pressure: 0, sources: [], over: 0, energyDelta: 0,
+  };
+  const energyBefore = s.energy;
   gather(s, report, rng);
+  refine(s, report);
+  // The pressure now; fold space wobbles a little around its bell curve.
+  report.sources = d.pressureSources(s);
+  if (s.travel?.kind === 'fold') {
+    const wobble = 1 + PRESSURE.fold.wobble * rng.range(-1, 1);
+    report.sources = report.sources.map((p) => (p.id === 'fold' ? { ...p, amount: p.amount * wobble } : p));
+  }
+  report.pressure = d.sumPressure(report.sources);
+  s.shield.load = d.nextLoad(s.shield.load, report.pressure);
   const items = d.upkeepItems(s);
   produce(s, report, items.reduce((sum, i) => sum + i.amount, 0));
   pay(s, report, items);
-  applyHazards(s, report);
+  applyPressure(s, report);
   feed(s, report);
-  advanceTravel(s, report);
+  replaceCrew(s, report);
+  fight(s);
+  advanceTravel(s, report, rng);
   if (events) maybeEvent(s, rng);
   s.rngState = rng.state();
   s.hour += 1;
   settle(s);
   for (const { id } of RESOURCES) report.delta[id] = s.resources[id] - before[id];
+  report.energyDelta = s.energy - energyBefore;
   s.lastHour = report;
 }
 
@@ -229,17 +289,12 @@ function spend(s, cost) {
 
 export function assign(s, res, delta) {
   const planet = d.currentPlanet(s);
-  if (d.isBusy(s) || !planet) return fail('We need to be on a world to send out teams.');
+  if (d.isBusy(s) || !planet) return fail('We need to be at a world to send out teams.');
+  if (!d.canGather(s)) return fail('Teams can’t reach the surface from orbit. Land first.');
   if (!DEPOSITS[res] || !d.depositAvailable(planet, res)) return fail('There is nothing of that here.');
   if (delta > 0 && d.teamsAssigned(s) >= d.maxTeams(s)) return fail('No free teams.');
   if (delta < 0 && s.assignments[res] <= 0) return fail('No teams on that deposit.');
   s.assignments[res] += Math.sign(delta);
-  return ok();
-}
-
-export function toggleShield(s, hazard) {
-  if (!HAZARD_KEYS.includes(hazard)) return fail('Unknown shield.');
-  s.shields[hazard] = !s.shields[hazard];
   return ok();
 }
 
@@ -265,12 +320,25 @@ function wake(s, count) {
   return woken;
 }
 
-// Wake more people by hand: more hands for teams, more mouths to feed.
-export function wakeSleepers(s) {
-  if (s.status !== 'playing') return fail('The game is over.');
-  if (s.sleepers <= 0) return fail('Nobody is left in cryo.');
-  const woken = wake(s, RATES.wakeBatch);
-  addLog(s, `${woken} sleepers woken from cryo.`);
+// Rise from a surface into orbit (teams come home), or land from orbit.
+export function toggleOrbit(s) {
+  const planet = d.currentPlanet(s);
+  if (d.isBusy(s) || !planet) return fail('The city is busy.');
+  if (orbitOnly(planet)) return fail('There is no surface here to land on.');
+  if (!s.orbiting) {
+    const cost = d.launchCost(s);
+    if (s.energy < cost) return fail('Not enough energy to lift off.');
+    s.energy -= cost;
+    s.orbiting = true;
+    s.assignments = emptyAssignments();
+    addLog(s, `Lifted into orbit of ${planet.name}.`);
+    return ok();
+  }
+  const cost = d.landCost(planet);
+  if (s.energy < cost) return fail('Not enough energy to land.');
+  s.energy -= cost;
+  s.orbiting = false;
+  addLog(s, `Landed on ${planet.name}.`);
   return ok();
 }
 
@@ -280,9 +348,11 @@ export function hop(s, index) {
   const problem = d.hopCheck(s, index);
   if (problem) return fail(problem);
   const plan = d.hopPlan(s, index);
+  const fromOrbit = d.currentPlanet(s)?.orbit ?? d.edgeOrbit(system);
   s.energy -= plan.launch; // drive power is drawn hour by hour on the way
   s.assignments = emptyAssignments();
-  s.travel = { to: { system: system.id, planet: index }, hoursLeft: plan.hours, totalHours: plan.hours };
+  s.orbiting = false;
+  s.travel = { kind: 'hop', to: { system: system.id, planet: index }, hoursLeft: plan.hours, totalHours: plan.hours, fromOrbit };
   addLog(s, `Departing for ${system.planets[index].name}: ${plan.au.toFixed(2)} AU, ${plan.hours} h.`);
   return ok();
 }
@@ -303,6 +373,7 @@ function arriveBy(s, ly, rng) {
   maybeEvent(s, rng, 'arrival');
 }
 
+// The charge goes in at once; then days in fold space. Folding shakes off any hunters.
 export function fold(s, systemId) {
   const target = s.galaxy.systems[systemId];
   if (!target) return fail('No such system.');
@@ -311,11 +382,12 @@ export function fold(s, systemId) {
   const plan = d.foldPlan(s, systemId);
   s.energy -= plan.energy;
   s.assignments = emptyAssignments();
-  s.location = { system: systemId, planet: null };
-  addLog(s, `Fold: ${formatEnergy(plan.energy)} gone in a heartbeat. ${plan.ly.toFixed(1)} ly to ${target.name}.`, 'story');
-  const rng = createRng(s.rngState);
-  arriveBy(s, plan.ly, rng);
-  s.rngState = rng.state();
+  s.orbiting = false;
+  s.location = { system: s.location.system, planet: null };
+  if (s.threat) addLog(s, 'The Harrow lose us in the fold.', 'good');
+  s.threat = null;
+  s.travel = { kind: 'fold', to: { system: systemId, planet: null }, hoursLeft: plan.hours, totalHours: plan.hours, ly: plan.ly };
+  addLog(s, `The fold opens: ${formatEnergy(plan.energy)} spent at once. ${plan.ly.toFixed(1)} ly to ${target.name}, ${formatNumber(plan.hours / 24, 1)} days in fold space.`, 'story');
   return ok();
 }
 

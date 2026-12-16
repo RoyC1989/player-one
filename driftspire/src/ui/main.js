@@ -1,7 +1,7 @@
 // Wires the engine to the page: the game clock, clicks, saving.
 import {
-  newGame, tick, assign, toggleShield, upgrade, hop, fold, repair, dischargeShard, resolveEvent,
-  wakeSleepers, serialize, deserialize, SAVE_KEY,
+  newGame, tick, assign, toggleOrbit, upgrade, hop, fold, repair, dischargeShard, resolveEvent,
+  serialize, deserialize, SAVE_KEY,
 } from '../engine/sim.js';
 import { createCityView } from './cityview.js';
 import { createGlider } from './glide.js';
@@ -25,7 +25,7 @@ const els = {
 
 // Playtest helpers: ?seed=123 starts that exact galaxy, ?tab=map opens the map, ?help=0 skips the intro.
 const params = new URLSearchParams(location.search);
-const ui = { tab: params.get('tab') ?? 'planet', selected: null, speed: 1, help: false, mapPx: 0, preview: null };
+const ui = { tab: params.get('tab') ?? 'planet', selected: null, speed: 1, help: false, mapPx: 0, preview: null, detail: null };
 let state = params.has('seed') ? fresh(Number(params.get('seed'))) : load() ?? fresh();
 if (params.get('help') === '0') ui.help = false;
 let lastSave = 0;
@@ -77,13 +77,12 @@ function toast(message) {
 const ACTIONS = {
   upgrade: (el) => upgrade(state, el.dataset.id),
   assign: (el) => assign(state, el.dataset.res, Number(el.dataset.delta)),
-  shield: (el) => toggleShield(state, el.dataset.hazard),
+  orbit: () => toggleOrbit(state),
   hop: (el) => hop(state, Number(el.dataset.index)),
   fold: (el) => fold(state, Number(el.dataset.id)),
   choose: (el) => resolveEvent(state, Number(el.dataset.index)),
   repair: () => repair(state),
   shard: () => dischargeShard(state),
-  wake: () => wakeSleepers(state),
   'select-system': (el) => { ui.selected = Number(el.dataset.id); },
   tab: (el) => { ui.tab = el.dataset.tab; },
   speed: (el) => { ui.speed = Number(el.dataset.speed); setTickLength(); },
@@ -103,7 +102,7 @@ document.addEventListener('click', (event) => {
   render();
 });
 
-// Hovering (or focusing) an upgrade shows its effect in the stats block.
+// Hovering (or focusing) an upgrade shows its effect; the detail box keeps the last one.
 function setPreview(event, entering) {
   const el = event.target.closest('[data-preview]');
   if (!el) return;
@@ -111,6 +110,7 @@ function setPreview(event, entering) {
   const id = entering ? el.dataset.preview : null;
   if (ui.preview === id) return;
   ui.preview = id;
+  if (id) ui.detail = id;
   render();
 }
 els.city.addEventListener('pointerover', (event) => setPreview(event, true));

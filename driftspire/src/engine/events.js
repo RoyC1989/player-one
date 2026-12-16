@@ -3,8 +3,8 @@
 // outcome (applies the rest and returns the log text). `e` is the pending event:
 // { id, sev }. 'arrival' events fire once, right after a fold.
 import { TJ } from './units.js';
-import { DAY } from './data.js';
-import { shieldFactor, currentPlanet, moduleValue } from './derive.js';
+import { DAY, HARROW } from './data.js';
+import { shieldEfficiency, currentPlanet, moduleValue } from './derive.js';
 
 const pct = (p) => `${Math.round(p * 100)}%`;
 
@@ -25,8 +25,34 @@ function delay(s, hours) {
 }
 
 const travelling = (s) => Boolean(s.travel);
-const fightChance = (s, e) => Math.min(0.95, Math.max(0.1, 0.45 + 0.12 * moduleValue(s, 'defense') - 0.08 * e.sev));
 const hideChance = (s) => Math.min(0.9, 0.3 + 0.1 * s.modules.sensors);
+
+// A Harrow attack: their guns add pressure to the shield every hour until their ammunition
+// runs out or the city's Defense destroys them.
+export function startThreat(s, sev) {
+  const ships = sev + 1;
+  const hull = ships * HARROW.hullPerShip;
+  s.threat = { ships, startShips: ships, hull, hullMax: hull, ammo: HARROW.ammoHours(sev), sev };
+}
+
+// How the fight would go: hours until we destroy them, and how long they can keep firing.
+export function fightOdds(s, sev) {
+  const ships = sev + 1;
+  return {
+    ships,
+    pressure: ships * HARROW.firepower,
+    killHours: Math.ceil((ships * HARROW.hullPerShip) / (moduleValue(s, 'defense') * HARROW.damagePerDefense)),
+    ammoHours: HARROW.ammoHours(sev),
+  };
+}
+
+function fightHint(s, e) {
+  const f = fightOdds(s, e.sev);
+  const end = f.killHours <= f.ammoHours
+    ? `our drones destroy them in ~${f.killHours} h (salvage)`
+    : `they fire for ${f.ammoHours} h before running dry`;
+  return `+${f.pressure.toFixed(1)} shield pressure while they fight; ${end}`;
+}
 
 export const EVENTS = [
   {
@@ -35,7 +61,7 @@ export const EVENTS = [
     choices: [
       {
         label: 'Raise full shields',
-        cost: (s, e) => ({ energy: 30 * TJ * e.sev * shieldFactor(s) }),
+        cost: (s, e) => ({ energy: 30 * TJ * e.sev * shieldEfficiency(s) }),
         outcome: () => 'The storm breaks on the shield.',
       },
       {
@@ -51,7 +77,7 @@ export const EVENTS = [
     choices: [
       {
         label: 'Shields forward',
-        cost: (s, e) => ({ energy: 20 * TJ * e.sev * shieldFactor(s) }),
+        cost: (s, e) => ({ energy: 20 * TJ * e.sev * shieldEfficiency(s) }),
         outcome: () => 'Rock sparks off the shield, then we are through.',
       },
       {
@@ -71,20 +97,16 @@ export const EVENTS = [
     ],
   },
   {
-    id: 'harrow', title: 'Harrow scouts', where: ['arrival', 'space', 'landed'], weight: 2,
-    when: (s) => s.hour > 20 * DAY,
+    id: 'harrow', title: 'Harrow hunters', where: ['arrival', 'space', 'landed', 'orbit'], weight: 2,
+    when: (s) => s.hour > 20 * DAY && !s.threat,
     text: (s, e) => `${e.sev + 1} Harrow hunters have found our energy signature.`,
     choices: [
       {
-        label: 'Launch the drones',
-        cost: (s, e) => ({ energy: 40 * TJ * e.sev }),
-        hint: (s, e) => `${pct(fightChance(s, e))} to win; losing costs hull and crew`,
-        outcome: (s, e, rng) => {
-          if (rng.chance(fightChance(s, e))) {
-            s.resources.salvage += 4 * e.sev;
-            return `Drones win. Salvage +${4 * e.sev}.`;
-          }
-          return `They get through. ${hullHit(s, 8 * e.sev)} ${crewLoss(s, s.crew * 0.02 * e.sev)}`;
+        label: 'Shields up, drones out',
+        hint: fightHint,
+        outcome: (s, e) => {
+          startThreat(s, e.sev);
+          return 'They open fire. The shield takes the strain.';
         },
       },
       {
@@ -94,10 +116,12 @@ export const EVENTS = [
       },
       {
         label: 'Go dark and wait',
-        hint: (s, e) => `${pct(hideChance(s))} they pass; if not, hull -${12 * e.sev}`,
-        outcome: (s, e, rng) => (rng.chance(hideChance(s))
-          ? 'After a long night, they move on.'
-          : `They find us. ${hullHit(s, 12 * e.sev)}`),
+        hint: (s) => `${pct(hideChance(s))} they pass; if not, they attack`,
+        outcome: (s, e, rng) => {
+          if (rng.chance(hideChance(s))) return 'After a long night, they move on.';
+          startThreat(s, e.sev);
+          return 'They find us and open fire.';
+        },
       },
     ],
   },
@@ -128,8 +152,8 @@ export const EVENTS = [
         label: 'Take them in',
         cost: (s, e) => ({ energy: 60 * TJ, food: 10 * e.sev }),
         outcome: (s, e) => {
-          s.crew += 40 * e.sev;
-          return `${40 * e.sev} survivors join the city.`;
+          s.sleepers += 40 * e.sev;
+          return `${40 * e.sev} survivors join the city and go into cryo to recover.`;
         },
       },
       { label: 'Keep going', outcome: () => 'The beacon fades behind us.' },
@@ -169,12 +193,12 @@ export const EVENTS = [
     ],
   },
   {
-    id: 'flare', title: 'Stellar flare', where: ['landed', 'space'], weight: 2,
+    id: 'flare', title: 'Stellar flare', where: ['landed', 'orbit', 'space'], weight: 2,
     text: (s, e) => `The star erupts, strength ${e.sev}. Impact within the hour.`,
     choices: [
       {
         label: 'All shields up',
-        cost: (s, e) => ({ energy: 25 * TJ * e.sev * shieldFactor(s) }),
+        cost: (s, e) => ({ energy: 25 * TJ * e.sev * shieldEfficiency(s) }),
         outcome: () => 'The flare washes over the shield.',
       },
       {
@@ -191,7 +215,7 @@ export const EVENTS = [
     choices: [
       {
         label: 'Reinforce the dome',
-        cost: (s, e) => ({ energy: 35 * TJ * e.sev * shieldFactor(s) }),
+        cost: (s, e) => ({ energy: 35 * TJ * e.sev * shieldEfficiency(s) }),
         outcome: () => 'The dome holds.',
       },
       {

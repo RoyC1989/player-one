@@ -3,7 +3,7 @@
 import { formatEnergy, formatNumber, formatCompact } from '../engine/units.js';
 import {
   MODULES, HAZARDS, HAZARD_KEYS, RESOURCES, DEPOSITS, PLANET_TYPES, RATES, DAY,
-  GATE_X, MAP_HALF_HEIGHT, HOME_DISTANCE_LY, HOME_NAME,
+  GATE_X, MAP_HALF_HEIGHT, HOME_DISTANCE_LY, HOME_NAME, HARROW, START_CREW, START_SLEEPERS, orbitOnly,
 } from '../engine/data.js';
 import * as d from '../engine/derive.js';
 import { eventById } from '../engine/events.js';
@@ -15,10 +15,7 @@ const esc = (text) => String(text).replace(/[&<>"']/g, (c) => ({
 }[c]));
 
 export const SPEEDS = [[0, 'Pause'], [0.5, '0.5x'], [1, '1x'], [5, '5x'], [20, '20x']];
-const SPENT_LABELS = {
-  life: 'Life support', void: 'Void shield', drive: 'Drive', hydro: 'Hydroponics',
-  ...Object.fromEntries(HAZARD_KEYS.map((h) => [h, HAZARDS[h].shield])),
-};
+const SPENT_LABELS = { life: 'Life support', shield: 'Shield', drive: 'Drive', hydro: 'Hydroponics' };
 
 const when = (hour) => `D${d.dayOf(hour)} ${d.clockOf(hour)}`;
 const signed = (j) => `${j >= 0 ? '+' : ''}${formatEnergy(j)}`;
@@ -80,7 +77,7 @@ function outlook(s, res, cap) {
   const perHour = Math.abs(rate) >= 0.005 ? `${rate > 0 ? '+' : '-'}${formatNumber(Math.abs(rate), Math.abs(rate) < 10 ? 2 : 0)}/h` : '';
   switch (e.state) {
     case 'fills': return { text: `${perHour} · full in ${duration(e.hours)}`, tone: 'rising' };
-    case 'empties': return { text: `${perHour} · empty in ${duration(e.hours)}`, tone: e.hours < 2 * DAY ? 'urgent' : 'falling' };
+    case 'empties': return { text: `${perHour} · empty in ${duration(e.hours)}`, tone: e.hours < 2 * DAY && res !== 'ice' ? 'urgent' : 'falling' };
     case 'full': return { text: 'hold full', tone: 'full' };
     case 'empty': return { text: 'none', tone: '' };
     case 'rising': return { text: perHour, tone: 'rising' };
@@ -101,6 +98,17 @@ function resourceChip(s, r, holds, nextHolds) {
     </div>`;
 }
 
+// "full in 14 h" / "empty in 3 d" for the Heartstone, from the last hour's change.
+function energyOutlook(s, cap) {
+  const rate = s.lastHour?.energyDelta;
+  if (rate === undefined) return '';
+  const e = d.estimate(s.energy, cap, rate);
+  if (e.state === 'fills') return `<small class="up">full in ${duration(e.hours)}</small>`;
+  if (e.state === 'empties') return `<small class="down">empty in ${duration(e.hours)}</small>`;
+  if (e.state === 'full') return '<small class="muted">full</small>';
+  return '';
+}
+
 export function topBar(s, ui) {
   const cap = d.capacity(s);
   const { net } = d.hourTotals(s.lastHour);
@@ -108,7 +116,8 @@ export function topBar(s, ui) {
   const foodHours = foodRate < 0 ? s.resources.food / -foodRate : Infinity;
   const warnings = [];
   if (s.lastHour?.unpaid.length) warnings.push('Power failing');
-  if (s.lastHour?.unshielded.length) warnings.push('Unshielded');
+  if (s.lastHour?.over > 0) warnings.push('Shield overloaded');
+  if (s.threat) warnings.push('Under attack');
   if (foodHours < 10 * DAY) warnings.push('Food low');
   const preview = ui.preview === 'storage' && s.modules.storage < MODULES.storage.max;
   const holds = MODULES.storage.value(s.modules.storage);
@@ -119,14 +128,14 @@ export function topBar(s, ui) {
     <div class="stat wide" title="Stored energy / capacity">
       <span class="k">Energy</span>${bar(s.energy / cap, 'energy')}
       <span class="v">${glide('energy', s.energy, formatEnergy(s.energy))} / ${formatEnergy(cap)}
-        ${s.lastHour ? `<small class="${net >= 0 ? 'up' : 'down'}">${signed(net)}/h</small>` : ''}</span>
+        ${s.lastHour ? `<small class="${net >= 0 ? 'up' : 'down'}">${signed(net)}/h</small>` : ''} ${energyOutlook(s, cap)}</span>
     </div>
     <div class="stat">
       <span class="k">Hull</span>${bar(s.hull / d.maxHull(s), s.hull < 40 ? 'danger' : 'hull')}
       <span class="v">${glide('ceil', s.hull, Math.ceil(s.hull))} / ${d.maxHull(s)}</span>
     </div>
-    <div class="stat" title="Awake crew; the rest sleep in cryo">
-      <span class="k">Crew</span><span class="v">${glide('count', s.crew, formatNumber(Math.floor(s.crew)))} <small class="muted">+${formatCompact(s.sleepers)} asleep</small></span>
+    <div class="stat" title="Awake crew: the city needs ${formatNumber(d.crewNeed(s))}. Losses are replaced from cryo while everyone is fed. ${formatNumber(d.soulsAboard(s))} souls aboard.">
+      <span class="k">Crew</span><span class="v">${glide('count', s.crew, formatNumber(Math.floor(s.crew)))}${s.lastHour?.woken ? ' <small class="up">waking</small>' : ''} <small class="muted">${formatCompact(s.sleepers)} asleep</small></span>
     </div>
     <div class="warnings">${warnings.map((w) => `<span class="warn-chip">${w}</span>`).join('')}</div>
     <div class="speed" role="group" aria-label="Game speed">
@@ -134,41 +143,33 @@ export function topBar(s, ui) {
       <button data-action="help" title="How to play">?</button>
     </div>
   </div>
-  <div class="res-row ${preview ? 'changing' : ''}">${RESOURCES.map((r) => resourceChip(s, r, holds, nextHolds)).join('')}</div>`;
+  <div class="res-row ${preview ? 'changing' : ''}">${RESOURCES.filter((r) => r.id !== 'shards' || s.resources.shards >= 1).map((r) => resourceChip(s, r, holds, nextHolds)).join('')}</div>`;
 }
 
-// ---- city: one stats block, then the upgrade grid --------------------------------
+// ---- city: the upgrade grid and what the hovered upgrade changes -----------------
 
 function statRow(label, now, next, changing) {
   return `<li class="${changing ? 'changing' : ''}"><span>${label}</span>
       <span>${now}${next ? ` <span class="preview">&rarr; ${next}</span>` : ''}</span></li>`;
 }
 
-function crewRows(s, waking) {
-  const woken = Math.min(waking, s.sleepers);
-  const after = { ...s, crew: s.crew + woken };
-  const row = (label, f) => statRow(label, f(s), woken ? f(after) : null, Boolean(woken));
-  return [
-    row('Crew awake', (x) => formatNumber(Math.floor(x.crew))),
-    row('In cryo', (x) => formatNumber(Math.max(0, s.sleepers - (x.crew - s.crew)))),
-    row('Life support', (x) => `${formatEnergy(d.lifeSupport(x))}/h`),
-    row('Food use', (x) => `${formatNumber(d.foodUse(x), 2)} t/h`),
-  ].join('');
-}
-
-function statsBlock(s, ui) {
-  const preview = ui.preview && MODULES[ui.preview] && s.modules[ui.preview] < MODULES[ui.preview].max ? ui.preview : null;
-  const city = Object.entries(MODULES).flatMap(([id, m]) => {
-    const now = m.stats(m.value(s.modules[id]));
-    const next = preview === id ? m.stats(m.value(s.modules[id] + 1)) : null;
-    return now.map(([label, text], i) => {
-      const changed = next && next[i][1] !== text ? next[i][1] : null;
-      return statRow(label, text, changed, preview === id);
-    });
-  }).join('');
-  const teams = statRow('Teams working', `${d.teamsAssigned(s)} / ${d.maxTeams(s)}`, null, false);
-  const waking = preview ? RATES.wakePerUpgrade : ui.preview === 'wake' ? RATES.wakeBatch : 0;
-  return `<ul class="stats">${crewRows(s, waking)}${teams}</ul><ul class="stats city-stats">${city}</ul>`;
+// What one upgrade changes, shown while it is hovered: each number now and next.
+function upgradeDetail(s, ui) {
+  const id = [ui.preview, ui.detail].find((x) => MODULES[x]) ?? null;
+  if (!id) return '<div class="upg-detail muted small">Hover an upgrade to see what it changes.</div>';
+  const m = MODULES[id];
+  const level = s.modules[id];
+  const maxed = level >= m.max;
+  const now = m.stats(m.value(level));
+  const next = maxed ? null : m.stats(m.value(level + 1));
+  const rows = now.map(([label, text], i) => statRow(label, text, next && next[i][1] !== text ? next[i][1] : null, Boolean(next)));
+  const staff = maxed ? '' : statRow('Staff', `+${RATES.wakePerUpgrade} crew from cryo`,
+    null, false).replace('</span></li>', ` <span class="muted">(+${formatEnergy(RATES.wakePerUpgrade * RATES.lifePerCrew)}/h life support)</span></span></li>`);
+  return `<div class="upg-detail">
+      <h4>${m.name} <span class="muted small">Lv ${level}${maxed ? ' (max)' : ` &rarr; ${level + 1}`}</span></h4>
+      <p class="muted small">${esc(m.blurb)}</p>
+      <ul class="stats">${rows.join('')}${staff}</ul>
+    </div>`;
 }
 
 function upgradeButton(s, id) {
@@ -190,14 +191,13 @@ export function cityPanel(s, ui) {
   const canRepair = s.hull < d.maxHull(s) && d.canAfford(s, { ore: repair.ore, energy: repair.energy });
   return `
     <h2>The Spire</h2>
-    ${statsBlock(s, ui)}
     <div class="row-buttons">
-      <button data-action="shard" ${s.resources.shards >= 1 ? '' : 'disabled'} title="+${formatEnergy(RATES.shardEnergy)}, up to capacity">Discharge shard</button>
-      <button data-action="wake" data-preview="wake" ${s.sleepers > 0 && s.status === 'playing' ? '' : 'disabled'} title="More hands for teams, more mouths to feed">Wake ${RATES.wakeBatch}</button>
       <button data-action="repair" ${canRepair ? '' : 'disabled'} title="+${repair.hull} hull">Repair <span class="cost">${costText(s, { ore: repair.ore, energy: repair.energy })}</span></button>
+      ${s.resources.shards >= 1 ? `<button data-action="shard" title="+${formatEnergy(RATES.shardEnergy)}, up to capacity">Discharge shard</button>` : ''}
     </div>
     <h3>Upgrades</h3>
-    <div class="upgrades">${Object.keys(MODULES).map((id) => upgradeButton(s, id)).join('')}</div>`;
+    <div class="upgrades">${Object.keys(MODULES).map((id) => upgradeButton(s, id)).join('')}</div>
+    ${upgradeDetail(s, ui)}`;
 }
 
 // ---- location panel ----------------------------------------------------------
@@ -205,6 +205,11 @@ export function cityPanel(s, ui) {
 function statusLine(s) {
   const t = s.travel;
   const system = d.currentSystem(s);
+  if (t?.kind === 'fold') {
+    const to = s.galaxy.systems[t.to.system];
+    return `<p class="status">In fold space to <b>${esc(to.name)}</b>, ${duration(t.hoursLeft)} left.</p>
+      ${bar(1 - t.hoursLeft / t.totalHours, 'travel')}`;
+  }
   if (t) {
     const to = system.planets[t.to.planet];
     const coasting = s.lastHour?.unpaid.includes('drive');
@@ -213,20 +218,46 @@ function statusLine(s) {
   }
   const planet = d.currentPlanet(s);
   if (!planet) return '<p class="status">At the system edge. Pick a world.</p>';
-  return `<p class="status">${planet.skim ? 'In orbit of' : 'Landed on'} <b>${esc(planet.name)}</b>.</p>`;
+  return `<p class="status">${d.context(s) === 'landed' ? 'Landed on' : 'In orbit:'} <b>${esc(planet.name)}</b>.</p>`;
 }
 
-function hazardRow(s, planet, h) {
-  const sev = planet.hazards[h];
-  const info = HAZARDS[h];
-  if (!sev) return '';
-  const on = s.shields[h];
-  const failing = s.lastHour?.unshielded.includes(h);
-  return `<div class="hazard ${failing ? 'failing' : ''}" data-key="${h}" title="Unshielded: ${info.effect}">
-      <span>${info.label}</span>
-      <span>${info.levels[sev]} ${pips(sev)}</span>
-      <button data-action="shield" data-hazard="${h}" class="toggle ${on ? 'on' : ''}" aria-pressed="${on}">
-        ${on ? 'On' : 'Off'} <span class="cost">${formatEnergy(d.shieldCost(s, planet, h))}/h</span></button>
+// "safe for 3 d" / "holds" / "overloads" for a forecast.
+function safeText(f) {
+  if (f.safeHours === Infinity) return '<span class="up">holds</span>';
+  if (f.safeHours === 0) return '<span class="down">overloads</span>';
+  return `<span class="${f.safeHours < 2 * DAY ? 'down' : 'warn'}">safe for ${duration(f.safeHours)}</span>`;
+}
+
+// The shield right now: what pushes on it, how hard it works, how worn it is.
+function shieldPanel(s) {
+  const sources = s.lastHour?.sources ?? d.pressureSources(s);
+  const pressure = d.sumPressure(sources);
+  const rating = d.effectiveRating(s);
+  const share = s.shield.load / rating;
+  const over = s.lastHour?.over ?? 0;
+  const down = s.lastHour?.unpaid.includes('shield');
+  const f = d.shieldForecast(s, pressure);
+  const tone = down || over > 0 ? 'danger' : share > 0.8 ? 'warnbar' : 'shield';
+  const parts = sources.map((p) => `<span class="chip">${esc(p.label)} ${formatNumber(p.amount, 1)}</span>`).join('');
+  const state = down ? '<span class="down">down: no power</span>'
+    : over > 0 ? `<span class="down">overloaded by ${formatNumber(over, 1)}</span>` : safeText(f);
+  return `<div class="card shield-card">
+      <h4>Shield <span class="muted small">load ${Math.round(share * 100)}% of ${formatNumber(rating, 1)}
+        ${s.shield.strain >= 0.005 ? `&middot; strain ${Math.round(s.shield.strain * 100)}% ` : ''}&middot; ${formatEnergy(d.shieldPower(s))}/h &middot; ${state}</span></h4>
+      ${bar(share, tone)}
+      <div class="chips">${parts || '<span class="chip sev0">No pressure</span>'}</div>
+    </div>`;
+}
+
+function threatPanel(s) {
+  const t = s.threat;
+  if (!t) return '';
+  const hoursToKill = Math.max(1, Math.ceil(t.hull / (d.moduleValue(s, 'defense') * HARROW.damagePerDefense)));
+  return `<div class="card threat">
+      <h4>Harrow attack <span class="muted small">${t.ships} ships &middot; +${formatNumber(t.ships * HARROW.firepower, 1)} pressure &middot; ammunition ${t.ammo} h</span></h4>
+      ${bar(t.hull / t.hullMax, 'danger')}
+      <p class="muted small">Our drones need ~${hoursToKill} h more to destroy them${hoursToKill > t.ammo ? '; they will run dry first' : ''}.
+        Folding away shakes them off.</p>
     </div>`;
 }
 
@@ -234,7 +265,7 @@ function depositRow(s, planet, res) {
   const def = DEPOSITS[res];
   const teams = s.assignments[res];
   const left = planet.skim ? 'endless' : `${formatCompact(planet.deposits[res])} ${def.unit}`;
-  const rate = RATES.gather[res] * d.gatherMult(s) * (planet.skim ? RATES.skimFactor : 1);
+  const rate = RATES.gather[res] * d.gatherMult(s);
   const full = d.freeSpace(s, def.into) <= 0;
   const noSlots = d.teamsAssigned(s) >= d.maxTeams(s);
   return `<div class="deposit" data-key="${res}">
@@ -248,46 +279,85 @@ function depositRow(s, planet, res) {
     </div>`;
 }
 
+function worldFacts(planet) {
+  if (planet.corona) return `${formatNumber(planet.orbit, 2)} AU from the star`;
+  if (orbitOnly(planet)) return `orbit &middot; ${planet.tempC} &deg;C`;
+  return `${planet.tempC} &deg;C, ${planet.gravity} g, ${planet.dayHours} h day`;
+}
+
 function currentPlanetCard(s, planet) {
+  const ctx = d.context(s);
   const deposits = Object.keys(DEPOSITS).filter((res) => d.depositAvailable(planet, res));
-  const hazards = HAZARD_KEYS.map((h) => hazardRow(s, planet, h)).join('');
+  let orbitButton = '';
+  if (!orbitOnly(planet)) {
+    orbitButton = ctx === 'landed'
+      ? `<button data-action="orbit" title="Full sun day and night, only void and radiation on the shield; teams come home">Rise to orbit <span class="cost">${formatEnergy(d.launchCost(s))}</span></button>`
+      : `<button data-action="orbit" title="Land to send teams out">Land <span class="cost">${formatEnergy(d.landCost(planet))}</span></button>`;
+  }
+  let teams;
+  if (planet.corona) {
+    teams = `<p class="small">The heat costs ${RATES.coronaHull} hull an hour: about ${formatEnergy(d.coronaRate(s, planet) * 100)} of sunlight per 100 ore of repairs.</p>`;
+  } else if (!d.canGather(s)) {
+    teams = '<p class="muted small">Teams can’t reach the surface from orbit. Land to gather.</p>';
+  } else {
+    teams = `<h4>Teams <span class="muted small">${d.teamsAssigned(s)} / ${d.maxTeams(s)}</span></h4>
+      <div class="deposits">${deposits.length ? deposits.map((r) => depositRow(s, planet, r)).join('') : '<p class="muted">Nothing left here.</p>'}</div>`;
+  }
   return `<div class="card here">
-      <h3>${esc(planet.name)} <small>${PLANET_TYPES[planet.type].label} &middot; ${planet.skim ? 'orbit' : `${planet.tempC} &deg;C, ${planet.gravity} g`}</small></h3>
-      <h4>Shields</h4>
-      <div class="hazards">${hazards || '<p class="muted small">No hazards. No shields needed.</p>'}</div>
-      <h4>Teams <span class="muted small">${d.teamsAssigned(s)} / ${d.maxTeams(s)}</span></h4>
-      <div class="deposits">${deposits.length ? deposits.map((r) => depositRow(s, planet, r)).join('') : '<p class="muted">Nothing left here.</p>'}</div>
+      <h3>${esc(planet.name)} <small>${PLANET_TYPES[planet.type].label} &middot; ${worldFacts(planet)}</small></h3>
+      <p class="small">Solar here: ${ctx === 'landed' ? `~${formatEnergy(d.solarAverage(s, planet, 'surface'))}/h over a day` : `${formatEnergy(d.solarOutput(s))}/h, day and night`}. ${orbitButton}</p>
+      ${teams}
     </div>`;
 }
 
 function hazardChips(planet) {
+  if (orbitOnly(planet)) {
+    const rad = planet.hazards.radiation;
+    return rad ? `<span class="chip sev${rad}">Radiation ${rad}</span>` : '';
+  }
   return HAZARD_KEYS.filter((h) => planet.hazards[h] > 0)
     .map((h) => `<span class="chip sev${planet.hazards[h]}" title="${HAZARDS[h].label}: ${HAZARDS[h].levels[planet.hazards[h]]}">${HAZARDS[h].label} ${planet.hazards[h]}</span>`)
     .join('') || '<span class="chip sev0">No hazards</span>';
 }
 
 function depositSummary(planet) {
-  if (planet.skim) return 'Ice: endless';
+  if (planet.skim) return 'Deuterium gas: endless';
+  if (planet.corona) return 'Nothing to gather: only light';
   const parts = Object.entries(planet.deposits).filter(([, n]) => n >= 1)
     .map(([res, n]) => `${DEPOSITS[res].label} ${formatCompact(n)}`);
   return parts.join(' &middot; ') || 'Exhausted';
 }
 
+// What the shield would face there, with our upgrades: pressure, share of the rating,
+// power, and how long it holds.
+function forecastLine(s, planet) {
+  const pressure = d.sumPressure(d.worldPressure(planet, d.stanceAt(s, planet)));
+  const f = d.shieldForecast(s, pressure);
+  const warn = f.safeHours === 0 ? ' <b class="down">Overload: hull damage there.</b>' : '';
+  const sun = planet.corona ? d.solarFull(s, planet.orbit) : d.solarAverage(s, planet, d.stanceAt(s, planet));
+  return `<div class="small forecast" title="Pressure ${formatNumber(pressure, 1)}; the shield would draw ${formatEnergy(f.power)}/h">
+      Shield ${Math.round(f.share * 100)}% &middot; ${safeText(f)} &middot; <span class="muted">sun ${formatEnergy(sun)}/h</span>${warn}</div>`;
+}
+
 function planetRow(s, planet, i) {
   const here = !s.travel && s.location.planet === i;
-  let action = '<span class="tag">Here</span>';
-  if (!here) {
-    const plan = d.hopPlan(s, i);
-    const problem = d.hopCheck(s, i);
-    const short = !problem && s.energy < plan.energy;
-    action = `<button data-action="hop" data-index="${i}" ${problem ? `disabled title="${esc(problem)}"` : ''}
-        ${short ? 'title="Not enough for the whole trip: we would coast part of the way, shields dark."' : ''}>
-        Travel <span class="cost ${short ? 'short' : ''}">${plan.hours} h &middot; ${formatEnergy(plan.energy)}</span></button>`;
+  if (here) {
+    return `<div class="prow here" data-key="p${i}">
+        <div><b>${esc(planet.name)}</b> <span class="muted small">${PLANET_TYPES[planet.type].label} &middot; ${planet.orbit} AU</span></div>
+        <span class="tag">Here</span>
+      </div>`;
   }
-  return `<div class="prow ${here ? 'here' : ''}" data-key="p${i}">
+  const plan = d.hopPlan(s, i);
+  const problem = d.hopCheck(s, i);
+  const short = !problem && s.energy < plan.energy;
+  const action = `<button data-action="hop" data-index="${i}" ${problem ? `disabled title="${esc(problem)}"` : ''}
+      ${short ? 'title="Not enough for the whole trip: we would coast part of the way."' : ''}>
+      Travel <span class="cost ${short ? 'short' : ''}">${plan.hours} h &middot; ${formatEnergy(plan.energy)}</span></button>`;
+  return `<div class="prow" data-key="p${i}">
       <div><b>${esc(planet.name)}</b> <span class="muted small">${PLANET_TYPES[planet.type].label} &middot; ${planet.orbit} AU</span></div>
       <div class="chips">${hazardChips(planet)}</div>
-      <div class="small">${depositSummary(planet)} <span class="muted">&middot; shields ${formatEnergy(d.planetShieldCost(s, planet))}/h</span></div>
+      <div class="small">${depositSummary(planet)}</div>
+      ${forecastLine(s, planet)}
       ${action}
     </div>`;
 }
@@ -295,6 +365,7 @@ function planetRow(s, planet, i) {
 function planetView(s) {
   const system = d.currentSystem(s);
   const planet = d.currentPlanet(s);
+  if (s.travel?.kind === 'fold') return '<p class="muted">In fold space. Nothing to do but hold together.</p>';
   return `${planet && !s.travel ? currentPlanetCard(s, planet) : ''}
     <h3>Worlds of ${esc(system.name)}</h3>
     <div class="planets">${system.planets.map((p, i) => planetRow(s, p, i)).join('')}</div>`;
@@ -328,12 +399,24 @@ function selectedInfo(s, ui) {
   const worlds = d.isScanned(s, system)
     ? system.planets.map((p) => `<li>${PLANET_TYPES[p.type].label}: <span class="small">${depositSummary(p)}</span> ${hazardChips(p)}</li>`).join('')
     : '<li class="muted">Beyond sensor range: we would fold blind.</li>';
-  const tight = !problem && s.energy - plan.energy < plan.reserve;
+  const fuel = Math.min(d.fuelEnergy(s), d.reactor(s).burn * plan.hours * d.reactor(s).yieldPerKg);
+  const after = Math.max(0, s.energy - plan.energy + fuel);
+  const tight = !problem && after < plan.upkeep + plan.reserve;
+  const net = s.lastHour?.energyDelta ?? 0;
+  const readyIn = s.energy < plan.energy && plan.energy <= d.capacity(s) && net > 0
+    ? ` &middot; charged in ${duration((plan.energy - s.energy) / net)}` : '';
+  const warnings = [
+    plan.overloadHours ? `The shield would overload for ~${plan.overloadHours} h at the peak.` : '',
+    tight ? `Tight: the trip needs ~${formatEnergy(plan.upkeep + plan.reserve)} after the charge; with fuel we would have ${formatEnergy(after)}.` : '',
+    s.resources.food < plan.food ? `Not enough food for ${duration(plan.hours)} (${formatNumber(plan.food, 1)} t).` : '',
+  ].filter(Boolean).map((w) => `<p class="warn small">${w}</p>`).join('');
   return `<div class="card">
       <h3>${esc(system.name)} <small>${system.star.label}${system.gate ? ' &middot; Rim Gate' : ''}</small></h3>
-      <p>${plan.ly.toFixed(1)} ly &middot; <b>${formatEnergy(plan.energy)}</b> &middot; instant</p>
+      <p>${plan.ly.toFixed(1)} ly &middot; charge <b>${formatEnergy(plan.energy)}</b>${readyIn}</p>
+      <p class="small">${duration(plan.hours)} in fold space &middot; shield peak ${Math.round(plan.peakShare * 100)}% &middot;
+        trip ${formatEnergy(plan.upkeep)} &middot; food ${formatNumber(plan.food, 1)} t</p>
       <ul class="worlds">${worlds}</ul>
-      ${tight ? `<p class="warn small">We would arrive with less than the ~${formatEnergy(plan.reserve)} needed to reach a world under power. Carry ice.</p>` : ''}
+      ${warnings}
       <button data-action="fold" data-id="${system.id}" ${problem ? 'disabled' : ''} class="primary">Open the fold</button>
       ${problem ? `<span class="muted small">${esc(problem)}</span>` : ''}
     </div>`;
@@ -370,6 +453,8 @@ export function locationPanel(s, ui) {
     .map(([id, label]) => `<button data-action="tab" data-tab="${id}" class="${ui.tab === id ? 'active' : ''}">${label}</button>`).join('');
   return `<h2>${esc(system.name)} <small>${system.star.label}</small></h2>
     ${statusLine(s)}
+    ${shieldPanel(s)}
+    ${threatPanel(s)}
     <div class="tabs">${tabs}</div>
     ${ui.tab === 'map' ? mapView(s, ui) : planetView(s)}`;
 }
@@ -380,7 +465,7 @@ function budget(s) {
   const r = s.lastHour;
   if (!r) return '<p class="muted small">Waiting for the first hour.</p>';
   const lines = [];
-  if (r.produced.reactor) lines.push(['up', `Reactor (${formatNumber(r.burned, 1)} t ice)`, r.produced.reactor]);
+  if (r.produced.reactor) lines.push(['up', `Reactor (${formatNumber(r.burned, 2)} kg D)`, r.produced.reactor]);
   if (r.produced.solar) lines.push(['up', 'Solar', r.produced.solar]);
   for (const [id, n] of Object.entries(r.spent)) lines.push(['down', SPENT_LABELS[id] ?? id, -n]);
   const { net } = d.hourTotals(r);
@@ -392,28 +477,8 @@ function budget(s) {
     ${unpaid.length ? `<p class="warn small">Unpowered: ${unpaid.join(', ')}</p>` : ''}`;
 }
 
-// One line under the city view: where we are and what the shield is doing.
-function viewCaption(s) {
-  const unshielded = s.lastHour?.unshielded ?? [];
-  const ctx = d.context(s);
-  const planet = d.currentPlanet(s);
-  const where = ctx === 'hop' ? (s.lastHour?.unpaid.includes('drive') ? 'Coasting' : 'Under way')
-    : ctx === 'space' ? 'Drifting at the system edge' : planet.skim ? 'Skimming the giant' : `On ${esc(planet.name)}`;
-  let shield;
-  if (ctx === 'landed') {
-    const active = HAZARD_KEYS.filter((h) => planet.hazards[h]);
-    const up = active.filter((h) => s.shields[h] && !unshielded.includes(h)).map((h) => HAZARDS[h].shield);
-    const down = active.filter((h) => !up.includes(HAZARDS[h].shield)).map((h) => HAZARDS[h].shield);
-    shield = !active.length ? 'no shields needed'
-      : `${up.length ? `<span class="up">${up.join(', ')} up</span>` : ''}${up.length && down.length ? ' · ' : ''}${down.length ? `<span class="down">${down.join(', ')} down</span>` : ''}`;
-  } else {
-    shield = unshielded.includes('void') ? '<span class="down">void shield down</span>' : '<span class="up">void shield up</span>';
-  }
-  return `<p class="view-caption small">${where} · ${shield}</p>`;
-}
-
 export function sidePanel(s) {
-  return `${viewCaption(s)}<h3>Power, last hour</h3>${budget(s)}
+  return `<h3>Power, last hour</h3>${budget(s)}
     <h3>Log</h3>
     <ol class="log">${s.log.map((l) => `<li class="${l.tone}"><span class="day">${when(l.hour)}</span> ${esc(l.text)}</li>`).join('')}</ol>`;
 }
@@ -450,7 +515,7 @@ function endModal(s) {
         <li>${d.dayOf(s.hour)} days</li>
         <li>${formatNumber(s.stats.lyTraveled, 1)} ly folded, ${s.stats.systemsVisited} systems</li>
         <li>${formatEnergy(s.stats.energyProduced)} generated</li>
-        <li>${formatNumber(Math.floor(s.crew))} awake, ${formatNumber(s.sleepers)} still in cryo</li>
+        <li>${formatNumber(d.soulsAboard(s))} souls aboard (${formatNumber(START_CREW + START_SLEEPERS)} set out)</li>
         ${won ? `<li>${(100 * s.stats.lyTraveled / HOME_DISTANCE_LY).toFixed(4)}% of the way home.</li>` : ''}
       </ul>
       <button data-action="new-game" class="primary">New voyage</button>
@@ -462,10 +527,11 @@ function helpModal() {
       <h2>How to play</h2>
       <p>The Spire is a flying city with a dark heart. Home is ${formatCompact(HOME_DISTANCE_LY)} light-years away.</p>
       <ol>
-        <li><b>Gather</b> with teams. Ice is fuel; ore, crystal and salvage buy upgrades; biomass is food.</li>
-        <li><b>Shield</b> against each world's hazards, or switch a shield off and take the damage.</li>
-        <li><b>Upgrade</b>: hover a button to see what changes. Each upgrade wakes sleepers from cryo: more crew, more mouths. Capacitors must hold a whole fold.</li>
-        <li><b>Travel</b>: hops between worlds take hours; folds to other stars are instant but huge.</li>
+        <li><b>Power</b>: the Heartstone stores it. Solar depends on the star's distance and the time of day; the reactor burns deuterium, refined from ice or scooped from gas giants. Out of fuel? Dive close to the star and pay for it with hull.</li>
+        <li><b>Shield</b>: every hazard, the void and enemy guns push on it. The harder it works, the more power it eats and the more it wears; past its rating the hull takes the damage. Each world shows a forecast.</li>
+        <li><b>Gather</b> with teams on a landed world. Rise to orbit for full sun and a calmer shield, but no gathering.</li>
+        <li><b>Upgrade</b>: hover a button to see what changes. Each upgrade wakes 200 sleepers from cryo to staff it: more mouths to feed. People lost are replaced from cryo while everyone is fed, but the dead are gone for good.</li>
+        <li><b>Travel</b>: hops between worlds take hours; a fold to another star needs a full charge and days in fold space, where the shield peaks halfway.</li>
       </ol>
       <p class="muted small">Space pauses. Progress saves in this browser.</p>
       <button data-action="help" class="primary">Begin</button>

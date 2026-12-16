@@ -1,6 +1,6 @@
 // The city view: a small animated canvas. The Spire is always in the middle; the world
-// around it changes with where it is, its shield rises and falls with the power, and
-// hazards bounce off the shield (or hit the city when that shield is dark).
+// around it changes with where it is, its shield glows cyan to amber to red with its load,
+// and hazards bounce off it (or get through when it is overloaded or dark).
 // Pure decoration: it only reads the game state, through derive.js.
 import * as d from '../engine/derive.js';
 import { HAZARD_KEYS, RATES } from '../engine/data.js';
@@ -20,7 +20,11 @@ const SCENERY = {
   ruins: { top: '#3d3c4c', horizon: '#a8a0a0', far: '#4b4540', ground: '#5f574f', ruins: true },
 };
 const GIANT_BANDS = [['#c9a27a', '#e0c49a', '#a57a55'], ['#7fa4c9', '#b8d2e8', '#56789e'], ['#b98fb0', '#e0c3d8', '#86607e']];
-const HAZARD_COLORS = { air: '#9fe6b8', radiation: '#e8e36a', thermal: '#ff9f5a', weather: '#8fb8ff', void: '#5ad1e6' };
+const HAZARD_COLORS = {
+  air: '#9fe6b8', radiation: '#e8e36a', thermal: '#ff9f5a', weather: '#8fb8ff', void: '#5ad1e6', harrow: '#ff7a59',
+};
+// The shield's colour by load share: calm, working hard, overloaded.
+const SHIELD_TONES = ['#5ad1e6', '#f2b54a', '#ff5a4a'];
 
 // [x, width, height] in city units (the platform is 200 wide); drawn outside in.
 const TOWERS = [[-82, 10, 18], [82, 10, 20], [-64, 13, 32], [64, 14, 30], [-43, 14, 50], [43, 12, 54],
@@ -38,8 +42,9 @@ function hash(n) {
   return x - Math.floor(x);
 }
 
-function rgb(hex) {
-  const n = parseInt(hex.slice(1), 16);
+function rgb(color) {
+  if (color.startsWith('rgb')) return color.match(/\d+/g).map(Number);
+  const n = parseInt(color.slice(1), 16);
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 function mix(a, b, t) {
@@ -49,6 +54,27 @@ function mix(a, b, t) {
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
 const rand = (a, b) => a + Math.random() * (b - a);
 
+// Which picture to draw for where the city is.
+function sceneKind(ctx, planet) {
+  if (ctx === 'hop') return 'cruise';
+  if (ctx === 'fold') return 'fold';
+  if (ctx === 'space') return 'drift';
+  if (planet.corona) return 'corona';
+  if (planet.belt) return 'belt';
+  if (ctx === 'orbit') return planet.skim ? 'orbit' : 'worldOrbit';
+  return SCENERY[planet.type] ? 'surface' : 'drift';
+}
+
+// The hazards that show as particles, by scene.
+function sceneHazards(kind, planet) {
+  if (kind === 'surface') return Object.fromEntries(HAZARD_KEYS.filter((h) => planet.hazards[h]).map((h) => [h, planet.hazards[h]]));
+  if (kind === 'corona') return { radiation: 3, thermal: 3 };
+  if (planet && (kind === 'orbit' || kind === 'worldOrbit' || kind === 'belt') && planet.hazards.radiation) {
+    return { radiation: planet.hazards.radiation };
+  }
+  return {};
+}
+
 // Everything the drawing needs, read from the game once per frame. `hour` is the game time
 // with the fraction of the current hour, so motion is smooth between ticks.
 function readScene(s, hour) {
@@ -56,17 +82,15 @@ function readScene(s, hour) {
   const system = d.currentSystem(s);
   const planet = d.currentPlanet(s);
   const last = s.lastHour;
-  const unshielded = last?.unshielded ?? [];
   const unpaid = last?.unpaid ?? [];
-  let kind = ctx === 'hop' ? 'cruise' : ctx === 'space' ? 'drift' : planet.skim ? 'orbit' : 'surface';
-  const hazards = {};
-  if (ctx === 'landed') {
-    for (const h of HAZARD_KEYS) if (planet.hazards[h]) hazards[h] = planet.hazards[h];
-  }
-  const guarded = (h) => (h === 'void' ? !unpaid.includes('void') : s.shields[h] && !unshielded.includes(h));
-  const shieldUp = ctx === 'landed' ? Object.keys(hazards).some(guarded) : guarded('void');
-  const target = s.travel ? system.planets[s.travel.to.planet] : null;
-  if (kind === 'surface' && !SCENERY[planet.type]) kind = 'drift';
+  const kind = sceneKind(ctx, planet);
+  const rating = d.effectiveRating(s);
+  const share = s.shield.load / rating;
+  const shieldUp = !unpaid.includes('shield');
+  const over = last?.over ?? 0;
+  // Overloaded, a share of the hazards gets through; with the shield down, all of it.
+  const leak = !shieldUp ? 1 : over > 0 ? Math.min(0.8, 0.3 + over / rating) : 0;
+  const target = s.travel?.kind === 'hop' ? system.planets[s.travel.to.planet] : null;
   return {
     kind,
     key: `${system.id}:${s.location.planet}:${ctx}`,
@@ -78,14 +102,25 @@ function readScene(s, hour) {
       ? tripProgress(s.travel.hoursLeft, s.travel.totalHours, hour - s.hour, unpaid.includes('drive') ? RATES.coastSpeed : 1)
       : 0,
     coasting: unpaid.includes('drive'),
-    hazards,
-    guarded,
+    hazards: sceneHazards(kind, planet),
+    guarded: () => Math.random() >= leak,
     shieldUp,
+    share,
+    overloaded: over > 0,
+    ships: s.threat?.ships ?? 0,
     lit: clamp01(s.energy / d.capacity(s)),
     failing: unpaid.length > 0,
     teams: ctx === 'landed' ? d.teamsAssigned(s) : 0,
     hour,
+    skyHour: kind === 'surface' ? d.localHour(planet, hour) : 12,
   };
+}
+
+// cyan -> amber from half load, amber -> red at full load.
+function shieldTone(share) {
+  if (share <= 0.5) return SHIELD_TONES[0];
+  if (share <= 0.85) return mix(SHIELD_TONES[0], SHIELD_TONES[1], (share - 0.5) / 0.35);
+  return mix(SHIELD_TONES[1], SHIELD_TONES[2], clamp01((share - 0.85) / 0.15));
 }
 
 export function createCityView(canvas, getState, getHour = () => getState().hour) {
@@ -252,7 +287,8 @@ export function createCityView(canvas, getState, getHour = () => getState().hour
     g.fillRect(0, 0, W, H);
     drawStars(0.9, 0.05);
     glow(W * 0.1, H * 0.15, 60, sc.star.color, 0.5);
-    const bands = GIANT_BANDS[sc.systemId % GIANT_BANDS.length];
+    const look = sc.kind === 'worldOrbit' ? SCENERY[sc.planet.type] : null;
+    const bands = look ? [look.ground, look.far, look.ground, look.horizon] : GIANT_BANDS[sc.systemId % GIANT_BANDS.length];
     const r = H * 1.3;
     const cy = H * 0.8 + r * 0.82;
     g.save();
@@ -266,7 +302,67 @@ export function createCityView(canvas, getState, getHour = () => getState().hour
       g.fillRect(0, y, W, 10);
     }
     g.restore();
-    glow(W / 2, top, W * 0.7, 'rgba(255,255,255,0.12)');
+    glow(W / 2, top, W * 0.7, look && sc.planet.hazards.air < 3 ? 'rgba(150,200,255,0.3)' : 'rgba(255,255,255,0.12)');
+  }
+
+  // Fold space: light pours past and the tunnel brightens toward the middle of the trip.
+  function drawFold(sc) {
+    const peak = Math.sin(Math.PI * clamp01(sc.progress));
+    g.fillStyle = mix('#05030f', '#1a0f3a', peak);
+    g.fillRect(0, 0, W, H);
+    drawStars(0.9, reduced ? 0 : 6, reduced ? 0 : 40);
+    glow(W / 2, H * 0.45, W * (0.35 + 0.25 * peak), 'rgba(150,120,255,0.5)', 0.4 + 0.4 * peak + 0.1 * Math.sin(time * 3));
+  }
+
+  // A sun dive: the star fills the sky.
+  function drawCorona(sc) {
+    g.fillStyle = '#140604';
+    g.fillRect(0, 0, W, H);
+    const r = H * 1.4;
+    const cx = -r * 0.45;
+    const cy = H * 0.5;
+    glow(cx, cy, r * 1.25, sc.star.color, 0.9);
+    g.fillStyle = mix(sc.star.color, '#ffffff', 0.35);
+    g.beginPath();
+    g.arc(cx, cy, r, 0, Math.PI * 2);
+    g.fill();
+    for (let i = 0; i < 5; i++) {
+      // Slow flares licking off the limb.
+      const a = -0.6 + i * 0.3 + 0.05 * Math.sin(time * 0.7 + i);
+      glow(cx + Math.cos(a) * r, cy + Math.sin(a) * r, 30 + 10 * Math.sin(time + i * 2), '#ffd27a', 0.6);
+    }
+  }
+
+  // An asteroid belt: slow rocks at several depths.
+  function drawBelt(sc) {
+    drawDrift(sc);
+    for (let i = 0; i < 26; i++) {
+      const depth = 0.3 + hash(i * 3.1) * 0.7;
+      const x = ((hash(i * 7.7) - time * 0.004 * depth) % 1 + 1) % 1 * (W + 60) - 30;
+      const y = H * (0.15 + 0.75 * hash(i * 1.9));
+      g.fillStyle = mix('#2a2622', '#7a6e62', depth);
+      g.beginPath();
+      g.ellipse(x, y, 3 + 9 * depth * hash(i), 2 + 6 * depth * hash(i + 1), hash(i) * 3, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+
+  // Harrow raiders hang off to the sides.
+  function drawRaiders(sc) {
+    for (let i = 0; i < Math.min(sc.ships, 6); i++) {
+      const left = i % 2 === 0;
+      const x = left ? W * (0.08 + 0.03 * i) : W * (0.92 - 0.03 * i);
+      const y = H * (0.18 + 0.08 * i) + Math.sin(time * 1.5 + i) * 4;
+      g.fillStyle = '#c8503a';
+      g.beginPath();
+      g.moveTo(x + (left ? 9 : -9), y);
+      g.lineTo(x - (left ? 6 : -6), y - 5);
+      g.lineTo(x - (left ? 3 : -3), y);
+      g.lineTo(x - (left ? 6 : -6), y + 5);
+      g.closePath();
+      g.fill();
+      glow(x, y, 10, 'rgba(255,90,60,0.6)', 0.5);
+    }
   }
 
   function drawCruise(sc) {
@@ -362,10 +458,10 @@ export function createCityView(canvas, getState, getHour = () => getState().hour
     const e = 1 - (1 - shield) ** 3;
     const rx = box.rx * (0.75 + 0.25 * e);
     const ry = box.ry * e;
-    const color = sc.kind === 'surface' || sc.kind === 'orbit'
-      ? HAZARD_COLORS[Object.keys(sc.hazards).find((h) => sc.guarded(h)) ?? 'void']
-      : HAZARD_COLORS.void;
-    const [r, gg, b] = rgb(color);
+    const [r, gg, b] = rgb(shieldTone(sc.share));
+    // Overloaded, the shield stutters.
+    const flicker = sc.overloaded ? 0.55 + 0.45 * Math.abs(Math.sin(time * 23) * Math.sin(time * 7)) : 1;
+    g.globalAlpha = flicker;
     g.save();
     g.beginPath();
     if (box.full) g.ellipse(box.cx, box.domeY, rx, ry, 0, 0, Math.PI * 2);
@@ -380,6 +476,7 @@ export function createCityView(canvas, getState, getHour = () => getState().hour
     g.lineWidth = 1.2;
     g.stroke();
     g.restore();
+    g.globalAlpha = 1;
   }
 
   // ---- hazards ----------------------------------------------------------------
@@ -404,6 +501,9 @@ export function createCityView(canvas, getState, getHour = () => getState().hour
         return { h: 'radiation', kind: 'spark', x: rand(0, W * 0.3), y: rand(0, H * 0.2), vx: 120 * Math.cos(a), vy: 70 + 40 * Math.sin(a), size: 2 };
       });
     }
+    if (hz.thermal && sc.kind === 'corona') {
+      add(6, () => ({ h: 'thermal', kind: 'ember', x: rand(0, W * 0.15), y: rand(H * 0.1, H * 0.9), vx: rand(60, 110), vy: rand(-20, 20), size: 2 }));
+    }
     if (hz.thermal && sc.kind === 'surface') {
       const cold = sc.planet.tempC < 0;
       add(5 * hz.thermal, () => (cold
@@ -413,8 +513,21 @@ export function createCityView(canvas, getState, getHour = () => getState().hour
     if (hz.air && hz.air < 3) {
       add(1.5 * hz.air, () => ({ h: 'air', kind: 'haze', x: -20, y: rand(H * 0.25, H * 0.75), vx: 25, vy: rand(-4, 4), size: rand(8, 16) }));
     }
-    if (sc.kind === 'cruise' || sc.kind === 'drift') {
-      add(sc.kind === 'cruise' ? 1.6 : 0.6, () => ({ h: 'void', kind: 'rock', x: W + 5, y: rand(H * 0.2, H * 0.9), vx: -(140 + Math.random() * 80), vy: rand(-15, 15), size: 1.8 }));
+    if (sc.ships) {
+      add(1.2 * sc.ships, () => {
+        const left = Math.random() < 0.5;
+        const x = left ? W * 0.12 : W * 0.88;
+        const y = H * rand(0.2, 0.5);
+        const [tx, ty] = [box.cx + rand(-20, 20), box.domeY + rand(-10, 30)];
+        const k = 320 / Math.hypot(tx - x, ty - y);
+        return { h: 'harrow', kind: 'shot', x, y, vx: (tx - x) * k, vy: (ty - y) * k, size: 2 };
+      });
+    }
+    if (sc.kind === 'fold') {
+      add(4, () => ({ h: 'void', kind: 'rock', x: W + 5, y: rand(H * 0.1, H * 0.9), vx: -rand(300, 500), vy: rand(-10, 10), size: 1.5 }));
+    }
+    if (sc.kind === 'cruise' || sc.kind === 'drift' || sc.kind === 'belt') {
+      add({ cruise: 1.6, drift: 0.6, belt: 3 }[sc.kind], () => ({ h: 'void', kind: 'rock', x: W + 5, y: rand(H * 0.2, H * 0.9), vx: -(140 + Math.random() * 80), vy: rand(-15, 15), size: 1.8 }));
     }
   }
 
@@ -496,6 +609,14 @@ export function createCityView(canvas, getState, getHour = () => getState().hour
           g.arc(p.x, p.y, p.size, 0, Math.PI * 2);
           g.fill();
           break;
+        case 'shot':
+          g.strokeStyle = color;
+          g.lineWidth = 2;
+          g.beginPath();
+          g.moveTo(p.x, p.y);
+          g.lineTo(p.x - p.vx * 0.03, p.y - p.vy * 0.03);
+          g.stroke();
+          break;
         case 'snow':
           g.fillStyle = 'rgba(240,248,255,0.85)';
           g.fillRect(p.x, p.y, p.size, p.size);
@@ -531,7 +652,7 @@ export function createCityView(canvas, getState, getHour = () => getState().hour
     lastFrame = now;
     time += dt;
     const sc = readScene(getState(), getHour());
-    sky = skyAt(sc.hour);
+    sky = skyAt(sc.skyHour);
     if (sc.key !== sceneKey) {
       // A new place: fade in (not on page load), flash after a fold, and start
       // with the shield already where it belongs.
@@ -547,9 +668,13 @@ export function createCityView(canvas, getState, getHour = () => getState().hour
 
     const box = cityBox(sc);
     if (sc.kind === 'surface') drawSurface(sc);
-    else if (sc.kind === 'orbit') drawOrbit(sc);
+    else if (sc.kind === 'orbit' || sc.kind === 'worldOrbit') drawOrbit(sc);
     else if (sc.kind === 'cruise') drawCruise(sc);
+    else if (sc.kind === 'fold') drawFold(sc);
+    else if (sc.kind === 'corona') drawCorona(sc);
+    else if (sc.kind === 'belt') drawBelt(sc);
     else drawDrift(sc);
+    if (sc.ships) drawRaiders(sc);
     spawn(sc, box, dt);
     stepParticles(sc, box, dt);
     drawDrones(sc, box);

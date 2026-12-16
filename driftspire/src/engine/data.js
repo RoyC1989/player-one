@@ -12,47 +12,85 @@ export const LOG_LIMIT = 80;
 
 // Every rate below is per hour.
 export const RATES = {
-  gather: { ice: 4, ore: 1.6, biomass: 2, crystal: 0.05, salvage: 0.12 }, // per team
-  skimFactor: 1, // gas giant scooping: endless, but the shields are expensive
+  gather: { ice: 4, ore: 1.6, biomass: 2, crystal: 0.05, salvage: 0.12, gas: 0.07 }, // per team (gas: kg deuterium)
   teamCrew: 300, // crew needed per gathering team
-  solarPerLevel: 3 * TJ / DAY, // at a yellow star
   cityBase: 6 * TJ / DAY, // the city's own systems
-  lifePerCrew: 12 * GJ / DAY, // per person
-  shieldBase: 5 * TJ / DAY, // times severity squared
-  voidShield: 8 * TJ / DAY, // away from a world
+  lifePerCrew: 2 * GJ / DAY, // per person, about 23 kW (the ISS runs about 14 kW per astronaut)
   hopPower: 1 * TJ, // drive power while travelling between worlds
   hoursPerAu: 8,
   minHopHours: 2,
   coastSpeed: 0.5, // share of normal speed when the drive has no power
-  launchPerG: 20 * TJ, // one-off, lifting off a world, per g
+  launchPerG: 20 * TJ, // one-off, lifting off a world's surface, per g
+  landPerG: 5 * TJ, // one-off, coming down from orbit, per g
   foodPerCrew: 0.005 / DAY, // t per person (5 kg a day)
   minCrew: 100,
   wakePerUpgrade: 200, // sleepers woken to staff each module upgrade
-  wakeBatch: 100, // sleepers woken by hand at a time
+  crewReplace: 25, // sleepers woken an hour to replace losses, while everyone is fed and powered
   hungerLoss: 0.01 / DAY, // share of crew lost per hour without food or life support
-  unpoweredVoidHull: 2 / DAY, // hull lost per hour when the void shield is dark
   shardEnergy: 1 * PJ,
   shardChancePerTeam: 0.012 / DAY, // per salvage team, on ruined worlds
   hydroFood: 5 / DAY, // t per level
   hydroIce: 2 / DAY, // t per level
   hydroEnergy: 3 * TJ / DAY, // per level
+  deuteriumPerTon: 0.035, // kg of deuterium in a tonne of ice (the real ratio)
+  cloudCut: 0.25, // share of sunlight lost per weather level, on the surface
+  coronaHull: 1.5, // hull lost per hour to heat soak on a sun dive, whatever the shield does
   repair: { hull: 10, ore: 40, energy: 5 * TJ },
-  eventChance: { hop: 0.006, landed: 0.0015, space: 0.002, arrival: 0.3 }, // arrival: once per fold
+  eventChance: { hop: 0.006, landed: 0.0015, orbit: 0.0015, space: 0.002, fold: 0.001, arrival: 0.3 }, // arrival: once per fold
   eventGraceHours: 2 * DAY,
 };
 
+// One shield holds everything pushing on the city. Pressure is in points; the shield's
+// load trails the pressure (latency), its power grows faster than the load, and strain
+// builds while it works hard (more power, lower rating) and fades when it rests.
+export const SHIELD = {
+  powerPerLoad: 300 * GJ, // per hour at a load of 1 point
+  exponent: 1.5, // twice the load costs about 2.8x the power
+  follow: 0.35, // share of the gap to the pressure closed each hour
+  comfort: 0.5, // share of the rating below which strain recovers
+  wear: 0.015, // strain per hour per share of the rating above comfort
+  recover: 0.02, // strain per hour when idle
+  ratingLoss: 0.5, // full strain halves the rating
+  bleedHull: 0.8, // hull lost per hour per point over the rating
+  bleedCrew: 0.1 / 100, // share of crew lost per hour per point over the rating
+};
+
+export const PRESSURE = {
+  air: [0, 0.5, 1.5, 3], // by severity, on the surface
+  radiation: [0, 1, 2, 3.5], // on the surface and in orbit
+  weather: [0, 1, 2.5, 4.5], // on the surface
+  thermalPerDegree: 1 / 60, // per °C beyond 15 °C either side of a mild 15 °C
+  thermalMild: 15,
+  void: 0.5, // space itself: in orbit, between worlds, at the edge
+  belt: 1.5, // falling rock in an asteroid belt
+  corona: 4.5, // a star's heat on a sun dive
+  fold: { base: 0.5, peak: 1.5, peakPerLy: 0.3, width: 0.2, wobble: 0.1 }, // bell curve over the trip
+};
+
+// Harrow hunters: their guns add pressure every hour until their ammunition runs out or
+// the city's Defense destroys them.
+export const HARROW = {
+  firepower: 1.2, // pressure points per ship
+  hullPerShip: 40,
+  ammoHours: (sev) => 6 + 4 * sev,
+  damagePerDefense: 6, // enemy hull per hour per Defense level
+  salvagePerShip: 5,
+};
+
 export const RESOURCES = [
-  { id: 'ice', label: 'Ice', unit: 't', hint: 'Fusion fuel.' },
+  { id: 'ice', label: 'Ice', unit: 't', hint: 'Water: refined into deuterium, grows food.' },
+  { id: 'deuterium', label: 'Deuterium', unit: 'kg', decimals: 1, hint: 'Fusion fuel: refined from ice or skimmed from gas giants.' },
   { id: 'ore', label: 'Ore', unit: 't', hint: 'Upgrades and hull repair.' },
   { id: 'food', label: 'Food', unit: 't', hint: 'From biomass or hydroponics.' },
-  { id: 'crystal', label: 'Crystal', unit: '', decimals: 1, hint: 'Capacitors, fold drive, drones.' },
+  { id: 'crystal', label: 'Crystal', unit: '', decimals: 1, hint: 'Heartstone, fold drive, drones.' },
   { id: 'salvage', label: 'Salvage', unit: '', hint: 'Parts from ruins and wrecks.' },
   { id: 'shards', label: 'Heartstone shards', unit: '', hint: '1 PJ each, on demand.' },
 ];
 
-// Deposit keys on planets; biomass becomes food when gathered.
+// Deposit keys on planets; biomass becomes food and gas becomes deuterium when gathered.
 export const DEPOSITS = {
   ice: { label: 'Ice', unit: 't', into: 'ice' },
+  gas: { label: 'Deuterium gas', unit: 'kg', into: 'deuterium' },
   ore: { label: 'Ore', unit: 't', into: 'ore' },
   biomass: { label: 'Biomass', unit: 't', into: 'food' },
   crystal: { label: 'Crystal', unit: '', into: 'crystal' },
@@ -61,28 +99,11 @@ export const DEPOSITS = {
 
 export const HAZARD_KEYS = ['air', 'radiation', 'thermal', 'weather'];
 
-// Unshielded effects are per severity point per hour.
 export const HAZARDS = {
-  air: {
-    label: 'Atmosphere', shield: 'Air seal',
-    levels: ['Breathable', 'Thin', 'Toxic', 'Vacuum'],
-    effect: 'crew lost, teams slowed', crewPct: 0.4 / DAY, gatherPenalty: 0.2,
-  },
-  radiation: {
-    label: 'Radiation', shield: 'Rad screen',
-    levels: ['Low', 'Elevated', 'High', 'Lethal'],
-    effect: 'crew lost', crewPct: 0.35 / DAY,
-  },
-  thermal: {
-    label: 'Temperature', shield: 'Thermal shield',
-    levels: ['Mild', 'Harsh', 'Severe', 'Extreme'],
-    effect: 'hull stress, crew lost', hull: 0.6 / DAY, crewPct: 0.15 / DAY,
-  },
-  weather: {
-    label: 'Weather', shield: 'Storm shield',
-    levels: ['Calm', 'Storms', 'Violent', 'Superstorms'],
-    effect: 'hull damage', hull: 1.2 / DAY,
-  },
+  air: { label: 'Atmosphere', levels: ['Breathable', 'Thin', 'Toxic', 'Vacuum'] },
+  radiation: { label: 'Radiation', levels: ['Low', 'Elevated', 'High', 'Lethal'] },
+  thermal: { label: 'Temperature', levels: ['Mild', 'Harsh', 'Severe', 'Extreme'] },
+  weather: { label: 'Weather', levels: ['Calm', 'Storms', 'Violent', 'Superstorms'] },
 };
 
 export const STAR_TYPES = {
@@ -125,11 +146,27 @@ export const PLANET_TYPES = {
     deposits: { salvage: [80, 220], ore: [500, 2000], crystal: [5, 25] },
   },
   gasGiant: {
-    label: 'Gas giant (orbit)', skim: true, tempC: [-180, -110], gravity: [0.2, 0.2],
+    label: 'Gas giant (orbit)', skim: true, tempC: [-180, -110], gravity: [0, 0],
     fixed: { air: 3, thermal: 1, weather: 0 }, radiationBonus: 1,
     deposits: {},
   },
+  belt: {
+    label: 'Asteroid belt', belt: true, tempC: [-120, -40], gravity: [0, 0],
+    fixed: { air: 3, thermal: 0, weather: 0 },
+    deposits: { ore: [3000, 8000], crystal: [15, 45], ice: [1500, 5000] },
+  },
+  corona: {
+    label: 'Sun dive', corona: true, tempC: [1400, 1600], gravity: [0, 0],
+    fixed: { air: 3, thermal: 3, weather: 0 },
+    deposits: {},
+  },
 };
+// Worlds you can only orbit: no surface to land on.
+export const orbitOnly = (planet) => Boolean(planet.skim || planet.belt || planet.corona);
+export const BELT_CHANCE = 0.5;
+export const BELT_ORBIT = [2.2, 3.5]; // AU, times the square root of the star's luminosity
+export const CORONA_ORBIT = 0.2; // AU, times the square root of the luminosity: 25x the sunlight
+export const DAY_HOURS = [10, 60]; // how long a world's day lasts
 
 // Which planet types appear by distance from the star (orbit / sqrt(luminosity)).
 export const ZONES = {
@@ -143,9 +180,9 @@ export const ZONES = {
 export const START_LAYOUT = [
   { type: 'desert', orbit: 0.55, override: { deposits: { ore: 4000, crystal: 40 } } },
   {
-    type: 'temperate', orbit: 1.0, start: true,
+    type: 'temperate', orbit: 1.0,
     override: {
-      tempC: 14, gravity: 0.9,
+      start: true, tempC: 14, gravity: 0.9, dayHours: 24,
       hazards: { air: 0, radiation: 0, thermal: 0, weather: 1 },
       deposits: { ice: 9000, ore: 1500, biomass: 5000 },
     },
@@ -154,33 +191,40 @@ export const START_LAYOUT = [
   { type: 'gasGiant', orbit: 5.2 },
 ];
 export const START_TEAMS = { ice: 2, ore: 1 };
+export const START_RESOURCES = { ice: 200, deuterium: 6, ore: 150, food: 400, crystal: 2, salvage: 15, shards: 0 };
 // The city carries 40,000 people; most sleep in cryo until there is work (and food) for them.
 export const START_CREW = 1200;
 export const START_SLEEPERS = 38_800;
 
-const BASE_STORAGE = { ice: 2000, ore: 1000, food: 800, crystal: 40, salvage: 150 };
+const BASE_STORAGE = { ice: 2000, deuterium: 40, ore: 1000, food: 800, crystal: 40, salvage: 150 };
 const n0 = (v) => formatNumber(Math.round(v));
 
 // value(level) gives the module's effect; stats(value) lists it as [label, text] rows
 // for the stats block, so a hovered upgrade can show old and new side by side.
 export const MODULES = {
   reactor: {
-    name: 'Reactor', icon: 'reactor', blurb: 'Burns ice into energy.',
+    name: 'Reactor', icon: 'reactor', blurb: 'Fuses deuterium into energy: size and efficiency.',
     start: 1, max: 8, growth: 1.9, cost: { ore: 80, salvage: 2 },
-    value: (l) => ({ throughput: 8 * l, yieldPerTon: 1.5 * TJ * (1 + 0.15 * (l - 1)) }),
-    stats: (v) => [['Reactor burn', `${n0(v.throughput)} t ice/h`], ['Fusion yield', `${formatEnergy(v.yieldPerTon)}/t`]],
+    value: (l) => ({ burn: 0.12 * 1.3 ** (l - 1), yieldPerKg: 100 * TJ * (1 + 0.12 * (l - 1)) }),
+    stats: (v) => [['Output', `${formatEnergy(v.burn * v.yieldPerKg)}/h`], ['Fuel', `${formatNumber(v.burn, 2)} kg D/h`]],
   },
-  capacitors: {
-    name: 'Capacitors', icon: 'battery', blurb: 'Energy storage. A fold needs its whole charge at once.',
+  refinery: {
+    name: 'Refinery', icon: 'drop', blurb: 'Pulls deuterium out of ice (35 g a tonne): speed and recovery.',
+    start: 1, max: 8, growth: 1.7, cost: { ore: 60, salvage: 1 },
+    value: (l) => ({ ice: 8 * 1.35 ** (l - 1), recovery: 0.5 + 0.05 * (l - 1) }),
+    stats: (v) => [['Deuterium', `${n0(v.ice * RATES.deuteriumPerTon * v.recovery * 1000)} g/h`], ['From ice', `${n0(v.ice)} t/h`]],
+  },
+  heartstone: {
+    name: 'Heartstone', icon: 'battery', blurb: 'The city\'s battery. A fold needs its whole charge at once.',
     start: 1, max: 8, growth: 2, cost: { ore: 90, crystal: 1 },
     value: (l) => 0.25 * PJ * 2.5 ** (l - 1),
-    stats: (v) => [['Energy capacity', formatEnergy(v)]],
+    stats: (v) => [['Holds', formatEnergy(v)]],
   },
   drive: {
-    name: 'Fold drive', icon: 'fold', blurb: 'Jump range and cost per light-year.',
+    name: 'Fold drive', icon: 'fold', blurb: 'Jump range, cost per light-year and days in fold space.',
     start: 1, max: 8, growth: 2, cost: { ore: 150, salvage: 6, crystal: 2 },
-    value: (l) => ({ range: 6 + 2.5 * (l - 1), perLy: 0.8 * PJ * 0.88 ** (l - 1) }),
-    stats: (v) => [['Fold range', `${v.range} ly`], ['Fold cost', `${formatEnergy(v.perLy)}/ly`]],
+    value: (l) => ({ range: 6 + 2.5 * (l - 1), perLy: 0.8 * PJ * 0.88 ** (l - 1), daysPerLy: 0.4 * 0.9 ** (l - 1) }),
+    stats: (v) => [['Range', `${v.range} ly`], ['Charge', `${formatEnergy(v.perLy)}/ly`], ['Fold space', `${formatNumber(v.daysPerLy, 2)} d/ly`]],
   },
   drills: {
     name: 'Drills', icon: 'drill', blurb: 'How much each team gathers.',
@@ -192,19 +236,19 @@ export const MODULES = {
     name: 'Drone bays', icon: 'drone', blurb: `Teams that can work at once (${RATES.teamCrew} crew each).`,
     start: 1, max: 6, growth: 1.9, cost: { ore: 80, salvage: 3 },
     value: (l) => 2 + l,
-    stats: (v) => [['Team slots', `${v}`]],
+    stats: (v) => [['Teams', `${v}`]],
   },
   storage: {
     name: 'Cargo holds', icon: 'crate', blurb: 'How much of each resource the city can carry.',
     start: 1, max: 8, growth: 1.7, cost: { ore: 70, salvage: 2 },
     value: (l) => Object.fromEntries(Object.entries(BASE_STORAGE).map(([k, v]) => [k, Math.round(v * 1.6 ** (l - 1))])),
-    stats: (v) => [['Holds', `ice ${n0(v.ice)} t, ore ${n0(v.ore)} t`]],
+    stats: (v) => [['Holds', `ice ${n0(v.ice)} t, ore ${n0(v.ore)} t, D ${n0(v.deuterium)} kg`]],
   },
   shields: {
-    name: 'Shields', icon: 'shield', blurb: 'Lowers the energy every shield costs.',
+    name: 'Shields', icon: 'shield', blurb: 'How much pressure the shield holds, and how cheaply.',
     start: 1, max: 8, growth: 1.8, cost: { ore: 70, salvage: 2 },
-    value: (l) => 0.85 ** (l - 1),
-    stats: (v) => [['Shield upkeep', `x${v.toFixed(2)}`]],
+    value: (l) => ({ rating: 8 + 2 * (l - 1), efficiency: 0.9 ** (l - 1) }),
+    stats: (v) => [['Rating', `${formatNumber(v.rating, 1)} pressure`], ['Power at 5 pressure', `${formatEnergy(SHIELD.powerPerLoad * 5 ** SHIELD.exponent * v.efficiency)}/h`]],
   },
   hull: {
     name: 'Hull', icon: 'hull', blurb: 'Maximum hull integrity.',
@@ -213,27 +257,27 @@ export const MODULES = {
     stats: (v) => [['Max hull', `${v}`]],
   },
   solar: {
-    name: 'Solar', icon: 'sun', blurb: 'Free energy from the star. Stronger near bright stars.',
+    name: 'Solar', icon: 'sun', blurb: 'Energy from the star: falls with the square of the distance; only by day on the ground.',
     start: 1, max: 8, growth: 1.6, cost: { ore: 50, salvage: 1 },
-    value: (l) => RATES.solarPerLevel * l,
-    stats: (v) => [['Solar (yellow star)', `${formatEnergy(v)}/h`]],
+    value: (l) => 1.2 * TJ * l,
+    stats: (v) => [['At 1 AU, full sun', `${formatEnergy(v)}/h`]],
   },
   hydroponics: {
     name: 'Hydroponics', icon: 'leaf', blurb: 'Grows food from ice and energy.',
     start: 0, max: 6, growth: 1.7, cost: { ore: 60, salvage: 2 },
     value: (l) => l,
-    stats: (v) => [['Hydroponics', v === 0 ? 'none' : `${formatNumber(RATES.hydroFood * v, 2)} t food/h`]],
+    stats: (v) => [['Food', v === 0 ? 'none' : `${formatNumber(RATES.hydroFood * v, 2)} t/h`]],
   },
   defense: {
     name: 'Defense', icon: 'target', blurb: 'Better odds when something hunts the city.',
     start: 1, max: 8, growth: 1.8, cost: { ore: 100, salvage: 3, crystal: 1 },
     value: (l) => l,
-    stats: (v) => [['Defense', `strength ${v}`]],
+    stats: (v) => [['Damage to raiders', `${v * HARROW.damagePerDefense} hull/h`]],
   },
   sensors: {
     name: 'Sensors', icon: 'radar', blurb: 'Scan systems before you fold; better odds of hiding.',
     start: 1, max: 6, growth: 1.7, cost: { ore: 60, salvage: 2 },
     value: (l) => 10 + 5 * (l - 1),
-    stats: (v) => [['Sensor range', `${v} ly`]],
+    stats: (v) => [['Range', `${v} ly`]],
   },
 };
