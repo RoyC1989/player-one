@@ -4,8 +4,8 @@ The games I'm making, playable in your browser, in one place. Part of
 [Roy's corner of the universe](https://royc1989.github.io/). The look is described in
 [docs/DESIGN.md](docs/DESIGN.md).
 
-Static files only: no build step and no dependencies. GitHub Pages serves this repo as it is, at
-`royc1989.github.io/player-one/` (once it's published).
+Static files only: no build step and no dependencies. GitHub Pages serves this repo as it is
+(from `main`, with `.nojekyll`) at https://royc1989.github.io/player-one/.
 
 ## Run it locally
 
