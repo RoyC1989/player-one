@@ -25,7 +25,7 @@ can see, and `README.md` for how games get here.
   that can write only to this repo).
 
 ## Git
-- Private repo `RoyC1989/player-one`. Work on a feature branch and open a PR. The owner merges,
+- Public repo `RoyC1989/player-one`. Work on a feature branch and open a PR. The owner merges,
   or tells Claude to ("push it" = push the branch; "ship it" = merge).
 - No global git identity on this Pi: commit with
   `-c user.name=RoyC1989 -c user.email=36842835+RoyC1989@users.noreply.github.com`.
