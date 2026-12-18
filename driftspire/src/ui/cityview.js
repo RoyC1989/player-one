@@ -1,9 +1,11 @@
 // The city view: a small animated canvas. The Spire is always in the middle; the world
 // around it changes with where it is, its shield glows cyan to amber to red with its load,
-// and hazards bounce off it (or get through when it is overloaded or dark).
+// and hazards bounce off it (or get through when it is overloaded or dark). Worn outer towers
+// are restored, then light up, as the city is upgraded. With the shield dark, only a thin air
+// envelope hugs the towers.
 // Pure decoration: it only reads the game state, through derive.js.
 import * as d from '../engine/derive.js';
-import { HAZARD_KEYS, RATES } from '../engine/data.js';
+import { HAZARD_KEYS, RATES, MODULES } from '../engine/data.js';
 import { skyAt, tripProgress } from './timing.js';
 
 const FRAME_MS = 1000 / 30; // 30 fps is plenty and keeps the CPU calm
@@ -29,10 +31,14 @@ const SHIELD_TONES = ['#5ad1e6', '#f2b54a', '#ff5a4a'];
 // [x, width, height] in city units (the platform is 200 wide); drawn outside in.
 const TOWERS = [[-82, 10, 18], [82, 10, 20], [-64, 13, 32], [64, 14, 30], [-43, 14, 50], [43, 12, 54],
   [-22, 13, 72], [22, 12, 76], [0, 16, 118]];
+const CORE = TOWERS.length - 1; // the central spire, where everyone lives at the start
+// Upgrade levels gained before each tower is restored, by tower; inner towers come back first.
+const RESTORE_AT = [30, 26, 22, 18, 14, 10, 6, 3, 0];
+const POPULATE_LEVELS = 3; // more levels after a restore until the tower is fully lit
 const WINDOWS = TOWERS.flatMap(([x, w, h], t) => {
   const list = [];
   for (let y = 8; y < h - 6; y += 7) {
-    for (const dx of [-w / 4, w / 4]) list.push({ x: x + dx, y, seed: hash(t * 131 + y * 7 + dx) });
+    for (const dx of [-w / 4, w / 4]) list.push({ x: x + dx, y, t, seed: hash(t * 131 + y * 7 + dx) });
   }
   return list;
 });
@@ -52,6 +58,7 @@ function mix(a, b, t) {
   return `rgb(${x.map((v, i) => Math.round(v + (y[i] - v) * t)).join(',')})`;
 }
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
+const levelsGained = (s) => Object.entries(MODULES).reduce((n, [id, m]) => n + Math.max(0, s.modules[id] - m.start), 0);
 const rand = (a, b) => a + Math.random() * (b - a);
 
 // Which picture to draw for where the city is.
@@ -91,6 +98,7 @@ function readScene(s, hour) {
   // Overloaded, a share of the hazards gets through; with the shield down, all of it.
   const leak = !shieldUp ? 1 : over > 0 ? Math.min(0.8, 0.3 + over / rating) : 0;
   const target = s.travel?.kind === 'hop' ? system.planets[s.travel.to.planet] : null;
+  const levels = levelsGained(s);
   return {
     kind,
     key: `${system.id}:${s.location.planet}:${ctx}`,
@@ -109,6 +117,9 @@ function readScene(s, hour) {
     overloaded: over > 0,
     ships: s.threat?.ships ?? 0,
     lit: clamp01(s.energy / d.capacity(s)),
+    // Per tower: restored or worn, and how much of it is lived in (its share of lit windows).
+    restored: RESTORE_AT.map((at) => levels >= at),
+    lived: RESTORE_AT.map((at) => clamp01((levels - at + 1) / POPULATE_LEVELS) * clamp01(s.crew / d.crewNeed(s))),
     failing: unpaid.length > 0,
     teams: ctx === 'landed' ? d.teamsAssigned(s) : 0,
     hour,
@@ -141,6 +152,8 @@ export function createCityView(canvas, getState, getHour = () => getState().hour
   let hit = 0;
   let sceneKey = '';
   let systemId = null;
+  let restored = null; // last frame's restored towers, to make a newly restored one gleam
+  const gleam = TOWERS.map(() => 0);
 
   function resize() {
     const rect = canvas.getBoundingClientRect();
@@ -370,7 +383,26 @@ export function createCityView(canvas, getState, getHour = () => getState().hour
     g.fillRect(0, 0, W, H);
     const speed = sc.coasting ? 0.4 : 2;
     drawStars(0.9, reduced ? 0 : speed, reduced ? 0 : speed * 6);
-    if (sc.target) {
+    if (sc.target?.belt) {
+      // Rocks thicken as the city closes in on a belt.
+      for (let i = 0; i < Math.round(30 * sc.progress); i++) {
+        const depth = 0.3 + hash(i * 3.1) * 0.7;
+        const x = W * (1 - 0.6 * sc.progress * hash(i * 5.3)) + ((-time * 30 * depth) % 40);
+        const y = H * (0.1 + 0.8 * hash(i * 1.9));
+        g.fillStyle = mix('#2a2622', '#7a6e62', depth);
+        g.beginPath();
+        g.ellipse(x, y, 2 + 7 * depth * hash(i), 1.5 + 5 * depth * hash(i + 1), hash(i) * 3, 0, Math.PI * 2);
+        g.fill();
+      }
+    } else if (sc.target?.corona) {
+      // The star grows until it fills the sky.
+      const r = 8 + 90 * sc.progress ** 2;
+      glow(W * 0.9, H * 0.3, r * 2.2, sc.star.color, 0.4 + 0.5 * sc.progress);
+      g.fillStyle = mix(sc.star.color, '#ffffff', 0.35);
+      g.beginPath();
+      g.arc(W * 0.9, H * 0.3, r, 0, Math.PI * 2);
+      g.fill();
+    } else if (sc.target) {
       // The destination swells on the right as the city closes in.
       const look = SCENERY[sc.target.type];
       const color = look?.ground ?? GIANT_BANDS[sc.systemId % GIANT_BANDS.length][0];
@@ -411,33 +443,69 @@ export function createCityView(canvas, getState, getHour = () => getState().hour
     g.beginPath();
     g.ellipse(0, -3, 96, 8, 0, 0, Math.PI * 2);
     g.fill();
-    // Towers.
-    for (const [x, w, h] of TOWERS) {
+    // Towers: restored ones gleam; worn ones are dark, their tops broken off.
+    TOWERS.forEach(([x, w, h], i) => {
+      const fresh = sc.restored[i];
       const grd = g.createLinearGradient(x - w / 2, 0, x + w / 2, 0);
-      grd.addColorStop(0, '#8ea2c4');
-      grd.addColorStop(1, '#3f5072');
+      grd.addColorStop(0, fresh ? '#8ea2c4' : '#4a4e58');
+      grd.addColorStop(1, fresh ? '#3f5072' : '#23262e');
       g.fillStyle = grd;
       g.beginPath();
       g.moveTo(x - w / 2, -3);
-      g.lineTo(x - w / 2, -h);
-      g.lineTo(x, -h - (x === 0 ? 26 : 5));
-      g.lineTo(x + w / 2, -h);
+      if (fresh) {
+        g.lineTo(x - w / 2, -h);
+        g.lineTo(x, -h - (i === CORE ? 26 : 5));
+        g.lineTo(x + w / 2, -h);
+      } else {
+        g.lineTo(x - w / 2, -h * 0.78);
+        g.lineTo(x - w / 6, -h * 0.86);
+        g.lineTo(x + w / 8, -h * 0.74);
+        g.lineTo(x + w / 2, -h * 0.82);
+      }
       g.lineTo(x + w / 2, -3);
       g.fill();
-    }
-    // Windows light up with the stored energy.
-    const lit = 0.15 + 0.85 * sc.lit;
+      if (gleam[i] > 0) glow(x, -h / 2, h * 0.8, 'rgba(200,235,255,1)', gleam[i] * 0.7);
+    });
+    // Windows: the share each tower is lived in, dimmed when the Heartstone runs low.
+    const lit = 0.25 + 0.75 * sc.lit;
     for (const win of WINDOWS) {
-      if (win.seed > lit) continue;
+      const share = sc.lived[win.t] * lit;
+      if (win.seed > share) continue;
       const flicker = sc.failing && hash(win.seed * 99 + Math.floor(time * 4)) < 0.35;
-      g.fillStyle = flicker ? '#3a3f55' : win.seed > lit - 0.08 ? '#c9b77a' : '#ffe9a8';
+      g.fillStyle = flicker ? '#3a3f55' : win.seed > share - 0.08 ? '#c9b77a' : '#ffe9a8';
       g.fillRect(win.x - 1, -3 - win.y - 2, 2, 2.4);
     }
+    if (shield < 0.99) drawEnvelope(sc, 1 - shield);
     // Beacon on the spire.
     const pulse = 0.5 + 0.5 * Math.sin(time * 3);
     glow(0, -146, 10 + pulse * 6, sc.failing ? 'rgba(255,90,90,1)' : 'rgba(90,209,230,1)', 0.9);
     g.restore();
     if (hit > 0) glow(cx, baseY - 40 * scale, 80 * scale, 'rgba(255,70,50,0.9)', hit * 0.6);
+  }
+
+  // With the shield dark, an emergency field holds only the air: a thin skin around each
+  // tower, letting everything else through. Alarm lights pulse along the platform.
+  function drawEnvelope(sc, k) {
+    const shimmer = 0.5 + 0.5 * Math.sin(time * 5);
+    g.strokeStyle = `rgba(170,225,255,${(0.45 + 0.3 * shimmer) * k})`;
+    g.fillStyle = `rgba(170,225,255,${0.08 * k})`;
+    g.lineWidth = 2;
+    TOWERS.forEach(([x, w, h], i) => {
+      const top = sc.restored[i] ? -h - (i === CORE ? 26 : 5) - 4 : -h * 0.86 - 4;
+      g.beginPath();
+      g.moveTo(x - w / 2 - 3, -2);
+      g.lineTo(x - w / 2 - 3, sc.restored[i] ? -h - 2 : -h * 0.8);
+      g.lineTo(x, top);
+      g.lineTo(x + w / 2 + 3, sc.restored[i] ? -h - 2 : -h * 0.8);
+      g.lineTo(x + w / 2 + 3, -2);
+      g.fill();
+      g.stroke();
+    });
+    g.beginPath();
+    g.ellipse(0, -3, 99, 10, 0, Math.PI, Math.PI * 2);
+    g.stroke();
+    const alarm = Math.sin(time * 6) > 0 ? 1 : 0.2;
+    for (const x of [-90, -45, 0, 45, 90]) glow(x, 2, 6, 'rgba(255,60,50,1)', alarm * k);
   }
 
   function drawDrones(sc, box) {
@@ -665,6 +733,11 @@ export function createCityView(canvas, getState, getHour = () => getState().hour
     }
     shield += Math.sign((sc.shieldUp ? 1 : 0) - shield) * Math.min(Math.abs((sc.shieldUp ? 1 : 0) - shield), SHIELD_SPEED * dt);
     hit = Math.max(0, hit - dt * 1.5);
+    sc.restored.forEach((now, i) => {
+      if (restored && now && !restored[i]) gleam[i] = 1;
+      gleam[i] = Math.max(0, gleam[i] - dt * 0.5);
+    });
+    restored = sc.restored;
 
     const box = cityBox(sc);
     if (sc.kind === 'surface') drawSurface(sc);

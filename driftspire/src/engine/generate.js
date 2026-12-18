@@ -22,11 +22,6 @@ export function thermalSeverity(tempC) {
   return 3;
 }
 
-// Deuterium comes from gas giants (skimmed) or from ice (refined).
-export function isFuelSource(planet) {
-  return planet.skim || (planet.deposits.ice ?? 0) >= 1000;
-}
-
 function uniqueName(rng, used) {
   for (let i = 0; i < 50; i++) {
     const name = rng.pick(NAME_START) + rng.pick(NAME_END);
@@ -95,11 +90,6 @@ function randomPlanets(rng, system) {
     const zone = orbit / root;
     const table = zone < 0.6 ? ZONES.hot : zone < 1.7 ? ZONES.habitable : ZONES.cold;
     planets.push(makePlanet(rng, system, `${system.name} ${ROMAN[i]}`, orbit, rng.weighted(table)));
-  }
-  // Every system gets at least one way to refuel, so a careful player can't soft-lock.
-  if (!planets.some(isFuelSource)) {
-    const last = planets[count - 1];
-    planets[count - 1] = makePlanet(rng, system, last.name, last.orbit, 'gasGiant');
   }
   return addSpecialSites(rng, system, planets);
 }

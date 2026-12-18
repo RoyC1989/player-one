@@ -10,7 +10,7 @@ import { generateGalaxy, clamp } from './generate.js';
 import { EVENTS, eventById } from './events.js';
 import * as d from './derive.js';
 
-export const SAVE_VERSION = 4;
+export const SAVE_VERSION = 5;
 export const SAVE_KEY = 'driftspire.save'; // browser storage; the Player One hub shares this web address
 
 const ok = (message = '') => ({ ok: true, message });
@@ -55,6 +55,7 @@ export function newGame(seed) {
     log: [],
     status: 'playing',
     endReason: '',
+    arrivedHour: 0, // when the city came into this system: the Harrow trail grows from here
     lastHour: null,
     stats: { lyTraveled: 0, systemsVisited: 1, energyProduced: 0 },
   };
@@ -62,7 +63,7 @@ export function newGame(seed) {
   s.shield.load = d.sumPressure(d.pressureSources(s));
   const start = d.currentPlanet(s);
   // The log shows newest first, so the intro is added last line first.
-  addLog(s, 'Teams are on the ice and ore. The refinery turns ice into deuterium for the reactor.', 'story');
+  addLog(s, 'Teams are on the ore and the fields. The sun-catchers are our power; the Converter keeps a little antimatter for emergencies.', 'story');
   addLog(s, `Home: ${HOME_NAME}, ${HOME_DISTANCE_LY.toLocaleString('en-US')} light-years away. Each light-year costs ${formatEnergy(d.drive(s).perLy)}.`, 'story');
   addLog(s, `The Spire wakes on ${start.name}. Its Heartstone is nearly dark.`, 'story');
   return s;
@@ -77,14 +78,13 @@ function gather(s, report, rng) {
   for (const [res, teams] of Object.entries(s.assignments)) {
     if (!teams) continue;
     const into = DEPOSITS[res].into;
-    const endless = planet.skim && res === 'gas';
     // Take only what fits in the holds; the rest stays in the ground for later.
-    const amount = Math.min(teams * RATES.gather[res] * mult, d.freeSpace(s, into), endless ? Infinity : planet.deposits[res] ?? 0);
-    if (!endless) planet.deposits[res] -= amount;
+    const amount = Math.min(teams * RATES.gather[res] * mult, d.freeSpace(s, into), planet.deposits[res] ?? 0);
+    planet.deposits[res] -= amount;
     s.resources[into] += amount;
     report.gathered[res] = amount;
     if (d.freeSpace(s, into) <= 0) report.full.push(res);
-    if (!endless && planet.deposits[res] <= 0) {
+    if (planet.deposits[res] <= 0) {
       s.assignments[res] = 0;
       addLog(s, `${DEPOSITS[res].label} on ${planet.name} is exhausted.`, 'warn');
     }
@@ -96,28 +96,19 @@ function gather(s, report, rng) {
   }
 }
 
-// The refinery pulls deuterium out of ice while the tank has room.
-function refine(s, report) {
-  const r = d.refinery(s);
-  const perTon = RATES.deuteriumPerTon * r.recovery;
-  const tons = Math.max(0, Math.min(s.resources.ice, r.ice, d.freeSpace(s, 'deuterium') / perTon));
-  s.resources.ice -= tons;
-  s.resources.deuterium += tons * perTon;
-  report.refined = tons;
-}
-
-// Solar first (it's free), then the reactor burns only what the Heartstone has room for.
+// Sunlight first. The Converter only burns antimatter when this hour's bills would take the
+// Heartstone below its reserve, and only enough to keep it there.
 function produce(s, report, upkeep) {
   const solar = d.solarOutput(s);
-  const r = d.reactor(s);
-  const room = d.capacity(s) - s.energy - solar + upkeep;
-  const kg = Math.max(0, Math.min(s.resources.deuterium, r.burn, room / r.yieldPerKg));
-  s.resources.deuterium -= kg;
-  s.energy += solar + kg * r.yieldPerKg;
+  const short = d.reserve(s) - (s.energy + solar - upkeep);
+  const grams = Math.max(0, Math.min(s.resources.antimatter, short / d.perGram(s)));
+  const converted = grams * d.perGram(s);
+  s.resources.antimatter -= grams;
+  s.energy += solar + converted;
   report.produced.solar = solar;
-  report.produced.reactor = kg * r.yieldPerKg;
-  report.burned = kg;
-  s.stats.energyProduced += solar + kg * r.yieldPerKg;
+  report.produced.converter = converted;
+  report.burned = grams;
+  s.stats.energyProduced += solar + converted;
 }
 
 function pay(s, report, items) {
@@ -151,9 +142,7 @@ function applyPressure(s, report) {
 function feed(s, report) {
   const lvl = s.modules.hydroponics;
   if (lvl > 0 && report.spent.hydro !== undefined) {
-    const ice = Math.min(s.resources.ice, lvl * RATES.hydroIce);
-    const food = Math.min(d.freeSpace(s, 'food'), RATES.hydroFood * lvl * (ice / (lvl * RATES.hydroIce)));
-    s.resources.ice -= ice;
+    const food = Math.min(d.freeSpace(s, 'food'), RATES.hydroFood * lvl);
     s.resources.food += food;
     report.gathered.hydroponics = food;
   }
@@ -183,8 +172,10 @@ function fight(s) {
   t.ammo -= 1;
   if (t.hull <= 0) {
     const salvage = t.startShips * HARROW.salvagePerShip;
+    const antimatter = t.startShips * HARROW.antimatterPerShip;
     s.resources.salvage += salvage;
-    addLog(s, `The Harrow hunters are destroyed. Salvage +${salvage}.`, 'good');
+    s.resources.antimatter += antimatter;
+    addLog(s, `The Harrow hunters are destroyed. Salvage +${salvage}, antimatter +${formatNumber(antimatter, 1)} g.`, 'good');
     s.threat = null;
   } else if (t.ammo <= 0) {
     addLog(s, 'Out of ammunition, the Harrow break off.', 'good');
@@ -197,12 +188,13 @@ function fight(s) {
 function advanceTravel(s, report, rng) {
   const t = s.travel;
   if (!t) return;
-  // Without drive power a hop coasts on its momentum, at reduced speed.
-  t.hoursLeft -= t.kind === 'hop' && report.unpaid.includes('drive') ? RATES.coastSpeed : 1;
+  // Without drive power the city coasts on its momentum, at reduced speed.
+  t.hoursLeft -= report.unpaid.includes('drive') ? RATES.coastSpeed : 1;
   if (t.hoursLeft > 0) return;
   s.travel = null;
   if (t.kind === 'fold') {
     s.location = { system: t.to.system, planet: null };
+    s.arrivedHour = s.hour + 1;
     addLog(s, `Out of the fold at ${d.currentSystem(s).name}.`, 'story');
     arriveBy(s, t.ly, rng);
     return;
@@ -213,17 +205,33 @@ function advanceTravel(s, report, rng) {
   addLog(s, orbitOnly(planet) ? `In orbit: ${planet.name}.` : `Landed on ${planet.name}.`);
 }
 
+const rollSeverity = (s, rng) => clamp(1 + rng.int(0, 1) + (rng.chance(d.currentSystem(s).depth) ? 1 : 0), 1, 3);
+
+function startEvent(s, event, sev) {
+  s.pendingEvent = { id: event.id, sev, ...(event.id === 'harrow' ? { ships: d.harrowShips(s, sev) } : {}) };
+  addLog(s, `${event.title}!`, 'event');
+}
+
 function rollEvent(s, rng, where) {
   const pool = EVENTS.filter((e) => e.where.includes(where) && (!e.when || e.when(s)));
   if (!pool.length) return;
   const event = rng.weighted(pool.map((e) => [e, e.weight]));
-  const sev = clamp(1 + rng.int(0, 1) + (rng.chance(d.currentSystem(s).depth) ? 1 : 0), 1, 3);
-  s.pendingEvent = { id: event.id, sev };
-  addLog(s, `${event.title}!`, 'event');
+  startEvent(s, event, rollSeverity(s, rng));
+}
+
+// The Harrow follow the trail: the longer we stay in one system, the likelier they find us.
+const HUNTING_GROUNDS = ['landed', 'orbit', 'space'];
+function maybeHarrow(s, rng, where) {
+  const harrow = eventById('harrow');
+  if (!HUNTING_GROUNDS.includes(where) || !harrow.when(s)) return false;
+  if (!rng.chance(HARROW.chance * d.harrowOdds(s))) return false;
+  startEvent(s, harrow, rollSeverity(s, rng));
+  return true;
 }
 
 function maybeEvent(s, rng, where = d.context(s)) {
   if (s.status !== 'playing' || s.hour < RATES.eventGraceHours || s.pendingEvent) return;
+  if (maybeHarrow(s, rng, where)) return;
   if (rng.chance(RATES.eventChance[where])) rollEvent(s, rng, where);
 }
 
@@ -247,12 +255,11 @@ export function tick(s, { events = true } = {}) {
   const rng = createRng(s.rngState);
   const before = { ...s.resources };
   const report = {
-    gathered: {}, produced: {}, spent: {}, unpaid: [], full: [], burned: 0, refined: 0, woken: 0, delta: {},
+    gathered: {}, produced: {}, spent: {}, unpaid: [], full: [], burned: 0, woken: 0, delta: {},
     pressure: 0, sources: [], over: 0, energyDelta: 0,
   };
   const energyBefore = s.energy;
   gather(s, report, rng);
-  refine(s, report);
   // The pressure now; fold space wobbles a little around its bell curve.
   report.sources = d.pressureSources(s);
   if (s.travel?.kind === 'fold') {
@@ -373,21 +380,24 @@ function arriveBy(s, ly, rng) {
   maybeEvent(s, rng, 'arrival');
 }
 
-// The charge goes in at once; then days in fold space. Folding shakes off any hunters.
+// Days in fold space, the drive drawing its charge hour by hour. Folding shakes off any hunters.
 export function fold(s, systemId) {
   const target = s.galaxy.systems[systemId];
   if (!target) return fail('No such system.');
   const problem = d.foldCheck(s, systemId);
   if (problem) return fail(problem);
   const plan = d.foldPlan(s, systemId);
-  s.energy -= plan.energy;
+  s.energy -= plan.launch;
   s.assignments = emptyAssignments();
   s.orbiting = false;
   s.location = { system: s.location.system, planet: null };
   if (s.threat) addLog(s, 'The Harrow lose us in the fold.', 'good');
   s.threat = null;
-  s.travel = { kind: 'fold', to: { system: systemId, planet: null }, hoursLeft: plan.hours, totalHours: plan.hours, ly: plan.ly };
-  addLog(s, `The fold opens: ${formatEnergy(plan.energy)} spent at once. ${plan.ly.toFixed(1)} ly to ${target.name}, ${formatNumber(plan.hours / 24, 1)} days in fold space.`, 'story');
+  s.travel = {
+    kind: 'fold', to: { system: systemId, planet: null }, hoursLeft: plan.hours, totalHours: plan.hours,
+    ly: plan.ly, depth: plan.depth, drivePerHour: plan.drive / plan.hours,
+  };
+  addLog(s, `The fold opens: ${plan.ly.toFixed(1)} ly to ${target.name}, ${formatNumber(plan.hours / 24, 1)} days in fold space. The drive draws ${formatEnergy(plan.drive / plan.hours)} an hour.`, 'story');
   return ok();
 }
 

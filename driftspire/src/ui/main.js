@@ -8,6 +8,7 @@ import { createGlider } from './glide.js';
 import { hourFraction } from './timing.js';
 import { morph } from './morph.js';
 import * as view from './render.js';
+import * as tour from './tour.js';
 
 const SAVE_EVERY_MS = 5000;
 const HOURS_PER_SECOND_AT_1X = 0.5; // 1x: one game hour every two seconds
@@ -21,18 +22,25 @@ const els = {
   side: document.querySelector('#side-content'),
   modal: document.querySelector('#modal'),
   toast: document.querySelector('#toast'),
+  tour: document.querySelector('#tour'),
 };
 
-// Playtest helpers: ?seed=123 starts that exact galaxy, ?tab=map opens the map, ?help=0 skips the intro.
+// Playtest helpers: ?seed=123 starts that exact galaxy, ?tab=map opens the map, ?select=2 picks
+// that star on it, ?help=0 skips the menu and the tour.
 const params = new URLSearchParams(location.search);
-const ui = { tab: params.get('tab') ?? 'planet', selected: null, speed: 1, help: false, mapPx: 0, preview: null, detail: null };
-let state = params.has('seed') ? fresh(Number(params.get('seed'))) : load() ?? fresh();
-if (params.get('help') === '0') ui.help = false;
+const ui = {
+  tab: params.get('tab') ?? 'planet', selected: params.has('select') ? Number(params.get('select')) : null, speed: 1, help: false, menu: false, tour: null,
+  lastAction: null, mapPx: 0, preview: null, detail: null,
+};
+const saved = params.has('seed') ? null : load();
+let state = saved ?? fresh(params.has('seed') ? Number(params.get('seed')) : undefined);
+// A voyage to come back to opens on the menu; anything new to learn opens the tour.
+ui.tour = tour.pendingTour();
+ui.menu = Boolean(saved) && !ui.tour;
+if (params.get('help') === '0') Object.assign(ui, { menu: false, tour: null });
 let lastSave = 0;
 
 function fresh(seed = Math.floor(Math.random() * 2 ** 32)) {
-  ui.help = true;
-  ui.selected = null;
   return newGame(seed >>> 0);
 }
 
@@ -55,6 +63,7 @@ function save() {
 }
 
 function render() {
+  if (ui.tour && tour.currentStep(ui.tour).until?.(state, ui)) advanceTour();
   morph(els.top, view.topBar(state, ui));
   morph(els.city, view.cityPanel(state, ui));
   morph(els.location, view.locationPanel(state, ui));
@@ -64,6 +73,38 @@ function render() {
   morph(els.modal, modal);
   const map = els.location.querySelector('svg.starmap');
   if (map) ui.mapPx = map.getBoundingClientRect().width;
+  renderTour();
+}
+
+// ---- the tour ------------------------------------------------------------------
+
+function renderTour() {
+  els.tour.hidden = !ui.tour || Boolean(modal());
+  if (els.tour.hidden) return;
+  morph(els.tour, `<div class="tour-hole"></div>${tour.tourCard(ui.tour, state, ui)}`);
+  tour.placeTour(els.tour, ui.tour);
+}
+const modal = () => view.modal(state, ui);
+
+function advanceTour() {
+  ui.tour = tour.nextStep(ui.tour);
+  ui.lastAction = null;
+  if (!ui.tour) {
+    tour.markSeen();
+    return;
+  }
+  // The tour is about the panels, so go back to them (the map step opens the map itself).
+  requestAnimationFrame(() => tour.scrollToStep(ui.tour));
+}
+
+function startTour(t) {
+  Object.assign(ui, { tour: t, menu: false, help: false, lastAction: null });
+}
+
+// Follow the page while the tour is open: scrolling and resizing move its target.
+function followTour() {
+  if (ui.tour && !els.tour.hidden) tour.placeTour(els.tour, ui.tour);
+  requestAnimationFrame(followTour);
 }
 
 let toastTimer;
@@ -78,6 +119,10 @@ const ACTIONS = {
   upgrade: (el) => upgrade(state, el.dataset.id),
   assign: (el) => assign(state, el.dataset.res, Number(el.dataset.delta)),
   orbit: () => toggleOrbit(state),
+  menu: () => { ui.menu = !ui.menu; ui.help = false; },
+  tour: () => startTour(tour.fullTour()),
+  'tour-next': () => advanceTour(),
+  'tour-skip': () => { ui.tour = null; tour.markSeen(); },
   hop: (el) => hop(state, Number(el.dataset.index)),
   fold: (el) => fold(state, Number(el.dataset.id)),
   choose: (el) => resolveEvent(state, Number(el.dataset.index)),
@@ -88,8 +133,11 @@ const ACTIONS = {
   speed: (el) => { ui.speed = Number(el.dataset.speed); setTickLength(); },
   help: () => { ui.help = !ui.help; },
   'new-game': () => {
-    if (state.status === 'playing' && !confirm('Abandon this voyage and start a new one?')) return;
+    if (state.status === 'playing' && !confirm('Start a new voyage? This one will be deleted.')) return;
     state = fresh();
+    ui.selected = null;
+    ui.menu = false;
+    ui.help = false;
   },
 };
 
@@ -98,6 +146,7 @@ document.addEventListener('click', (event) => {
   if (!el || el.disabled) return;
   const result = ACTIONS[el.dataset.action]?.(el);
   if (result && !result.ok) toast(result.message);
+  if (result?.ok !== false && !el.dataset.action.startsWith('tour')) ui.lastAction = el.dataset.action;
   save();
   render();
 });
@@ -134,7 +183,7 @@ document.addEventListener('visibilitychange', () => {
 // so the sky and the numbers stay where they were.
 let carry = 0;
 let last = performance.now();
-const isRunning = () => ui.speed > 0 && !ui.help && !state.pendingEvent && state.status === 'playing';
+const isRunning = () => ui.speed > 0 && !ui.help && !ui.menu && !ui.tour && !state.pendingEvent && state.status === 'playing';
 const hoursPerSecond = () => ui.speed * HOURS_PER_SECOND_AT_1X;
 
 // The game time with the fraction of the current hour, for smooth motion between ticks.
@@ -166,6 +215,9 @@ setInterval(() => {
   if (now - lastSave > SAVE_EVERY_MS || state.pendingEvent) save();
   render();
 }, 100);
+
+window.addEventListener('resize', () => renderTour());
+requestAnimationFrame(followTour);
 
 setTickLength();
 createCityView(document.querySelector('#cityview'), () => state, gameHour);

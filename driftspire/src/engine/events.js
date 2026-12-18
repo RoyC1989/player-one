@@ -4,7 +4,7 @@
 // { id, sev }. 'arrival' events fire once, right after a fold.
 import { TJ } from './units.js';
 import { DAY, HARROW } from './data.js';
-import { shieldEfficiency, currentPlanet, moduleValue } from './derive.js';
+import { shieldEfficiency, currentPlanet, moduleValue, hideChance } from './derive.js';
 
 const pct = (p) => `${Math.round(p * 100)}%`;
 
@@ -25,19 +25,21 @@ function delay(s, hours) {
 }
 
 const travelling = (s) => Boolean(s.travel);
-const hideChance = (s) => Math.min(0.9, 0.3 + 0.1 * s.modules.sensors);
+// A hot trail brings more ships; older saves and tests may not say how many.
+const shipsOf = (e) => e.ships ?? e.sev + 1;
 
 // A Harrow attack: their guns add pressure to the shield every hour until their ammunition
 // runs out or the city's Defense destroys them.
-export function startThreat(s, sev) {
-  const ships = sev + 1;
+export function startThreat(s, e) {
+  const ships = shipsOf(e);
   const hull = ships * HARROW.hullPerShip;
-  s.threat = { ships, startShips: ships, hull, hullMax: hull, ammo: HARROW.ammoHours(sev), sev };
+  s.threat = { ships, startShips: ships, hull, hullMax: hull, ammo: HARROW.ammoHours(e.sev), sev: e.sev };
 }
 
 // How the fight would go: hours until we destroy them, and how long they can keep firing.
-export function fightOdds(s, sev) {
-  const ships = sev + 1;
+export function fightOdds(s, e) {
+  const ships = shipsOf(e);
+  const sev = e.sev;
   return {
     ships,
     pressure: ships * HARROW.firepower,
@@ -47,7 +49,7 @@ export function fightOdds(s, sev) {
 }
 
 function fightHint(s, e) {
-  const f = fightOdds(s, e.sev);
+  const f = fightOdds(s, e);
   const end = f.killHours <= f.ammoHours
     ? `our drones destroy them in ~${f.killHours} h (salvage)`
     : `they fire for ${f.ammoHours} h before running dry`;
@@ -97,15 +99,16 @@ export const EVENTS = [
     ],
   },
   {
-    id: 'harrow', title: 'Harrow hunters', where: ['arrival', 'space', 'landed', 'orbit'], weight: 2,
-    when: (s) => s.hour > 20 * DAY && !s.threat,
-    text: (s, e) => `${e.sev + 1} Harrow hunters have found our energy signature.`,
+    // In a system they come on their own, following the trail (see sim.js); here only on arrival.
+    id: 'harrow', title: 'Harrow hunters', where: ['arrival'], weight: 2,
+    when: (s) => s.hour > HARROW.graceDays * DAY && !s.threat,
+    text: (s, e) => `${shipsOf(e)} Harrow hunters have found our energy signature.`,
     choices: [
       {
         label: 'Shields up, drones out',
         hint: fightHint,
         outcome: (s, e) => {
-          startThreat(s, e.sev);
+          startThreat(s, e);
           return 'They open fire. The shield takes the strain.';
         },
       },
@@ -119,7 +122,7 @@ export const EVENTS = [
         hint: (s) => `${pct(hideChance(s))} they pass; if not, they attack`,
         outcome: (s, e, rng) => {
           if (rng.chance(hideChance(s))) return 'After a long night, they move on.';
-          startThreat(s, e.sev);
+          startThreat(s, e);
           return 'They find us and open fire.';
         },
       },
@@ -131,14 +134,15 @@ export const EVENTS = [
     choices: [
       {
         label: 'Send a boarding party',
-        hint: () => '65% salvage and ore (maybe a shard); 35% casualties',
+        hint: () => '65% salvage, ore and antimatter (maybe a shard); 35% casualties',
         outcome: (s, e, rng) => {
           if (!rng.chance(0.65)) return `It was not as dead as it looked. ${crewLoss(s, 10 * e.sev)}`;
           s.resources.salvage += 6 * e.sev;
           s.resources.ore += 30 * e.sev;
+          s.resources.antimatter += 0.5 * e.sev;
           const shard = rng.chance(0.1);
           if (shard) s.resources.shards += 1;
-          return `Salvage +${6 * e.sev}, ore +${30 * e.sev} t${shard ? ', and a Heartstone shard!' : '.'}`;
+          return `Salvage +${6 * e.sev}, ore +${30 * e.sev} t, antimatter +${0.5 * e.sev} g${shard ? ', and a Heartstone shard!' : '.'}`;
         },
       },
       { label: 'Leave it', outcome: () => 'We let it drift.' },

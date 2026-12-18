@@ -20,9 +20,11 @@ const SPENT_LABELS = { life: 'Life support', shield: 'Shield', drive: 'Drive', h
 const when = (hour) => `D${d.dayOf(hour)} ${d.clockOf(hour)}`;
 const signed = (j) => `${j >= 0 ? '+' : ''}${formatEnergy(j)}`;
 
-function bar(fraction, tone = '') {
+// `mark` (0 to 1) draws a tick on the bar, like the Converter's reserve on the energy bar.
+function bar(fraction, tone = '', mark = null) {
   const pct = Math.max(0, Math.min(100, fraction * 100)).toFixed(1);
-  return `<div class="bar ${tone}"><div class="fill" style="width:${pct}%"></div></div>`;
+  const tick = mark == null ? '' : `<i class="mark" style="left:${(mark * 100).toFixed(1)}%"></i>`;
+  return `<div class="bar ${tone}"><div class="fill" style="width:${pct}%"></div>${tick}</div>`;
 }
 
 function pips(severity) {
@@ -77,7 +79,7 @@ function outlook(s, res, cap) {
   const perHour = Math.abs(rate) >= 0.005 ? `${rate > 0 ? '+' : '-'}${formatNumber(Math.abs(rate), Math.abs(rate) < 10 ? 2 : 0)}/h` : '';
   switch (e.state) {
     case 'fills': return { text: `${perHour} · full in ${duration(e.hours)}`, tone: 'rising' };
-    case 'empties': return { text: `${perHour} · empty in ${duration(e.hours)}`, tone: e.hours < 2 * DAY && res !== 'ice' ? 'urgent' : 'falling' };
+    case 'empties': return { text: `${perHour} · empty in ${duration(e.hours)}`, tone: e.hours < 2 * DAY ? 'urgent' : 'falling' };
     case 'full': return { text: 'hold full', tone: 'full' };
     case 'empty': return { text: 'none', tone: '' };
     case 'rising': return { text: perHour, tone: 'rising' };
@@ -116,7 +118,8 @@ export function topBar(s, ui) {
   const foodHours = foodRate < 0 ? s.resources.food / -foodRate : Infinity;
   const warnings = [];
   if (s.lastHour?.unpaid.length) warnings.push('Power failing');
-  if (s.lastHour?.over > 0) warnings.push('Shield overloaded');
+  else if (s.lastHour?.burned > 0) warnings.push('On reserve');
+  if (s.lastHour?.over > 0 && !s.lastHour.unpaid.includes('shield')) warnings.push('Shield overloaded');
   if (s.threat) warnings.push('Under attack');
   if (foodHours < 10 * DAY) warnings.push('Food low');
   const preview = ui.preview === 'storage' && s.modules.storage < MODULES.storage.max;
@@ -125,8 +128,8 @@ export function topBar(s, ui) {
   return `<div class="top-row">
     <div class="brand">DRIFTSPIRE</div>
     <div class="stat"><span class="k">Day ${d.dayOf(s.hour)}</span><span class="v"><span data-live="clock">${d.clockOf(s.hour)}</span></span></div>
-    <div class="stat wide" title="Stored energy / capacity">
-      <span class="k">Energy</span>${bar(s.energy / cap, 'energy')}
+    <div class="stat wide energy-stat" title="Stored energy / capacity. Below the mark (${RATES.reserve * 100}%) the Converter burns antimatter to hold it there.">
+      <span class="k">Energy</span>${bar(s.energy / cap, s.energy < d.reserve(s) * 1.01 ? 'danger' : 'energy', RATES.reserve)}
       <span class="v">${glide('energy', s.energy, formatEnergy(s.energy))} / ${formatEnergy(cap)}
         ${s.lastHour ? `<small class="${net >= 0 ? 'up' : 'down'}">${signed(net)}/h</small>` : ''} ${energyOutlook(s, cap)}</span>
     </div>
@@ -140,8 +143,8 @@ export function topBar(s, ui) {
     <div class="warnings">${warnings.map((w) => `<span class="warn-chip">${w}</span>`).join('')}</div>
     <div class="speed" role="group" aria-label="Game speed">
       ${SPEEDS.map(([v, label]) => `<button data-action="speed" data-speed="${v}" class="${ui.speed === v ? 'active' : ''}">${label}</button>`).join('')}
-      <button data-action="help" title="How to play">?</button>
     </div>
+    <button data-action="menu" class="menu-button" title="Menu: new voyage, tour, help">&#9776; Menu</button>
   </div>
   <div class="res-row ${preview ? 'changing' : ''}">${RESOURCES.filter((r) => r.id !== 'shards' || s.resources.shards >= 1).map((r) => resourceChip(s, r, holds, nextHolds)).join('')}</div>`;
 }
@@ -217,8 +220,19 @@ function statusLine(s) {
       ${bar(1 - t.hoursLeft / t.totalHours, 'travel')}`;
   }
   const planet = d.currentPlanet(s);
-  if (!planet) return '<p class="status">At the system edge. Pick a world.</p>';
-  return `<p class="status">${d.context(s) === 'landed' ? 'Landed on' : 'In orbit:'} <b>${esc(planet.name)}</b>.</p>`;
+  if (!planet) return `<p class="status">At the system edge. Pick a world.</p>${trailLine(s)}`;
+  return `<p class="status">${d.context(s) === 'landed' ? 'Landed on' : 'In orbit:'} <b>${esc(planet.name)}</b>.</p>${trailLine(s)}`;
+}
+
+// The longer we stay in one system, the likelier the Harrow find us; a fold shakes them off.
+function trailLine(s) {
+  const days = (s.hour - s.arrivedHour) / DAY;
+  const odds = d.harrowOdds(s);
+  if (s.threat || s.hour < HARROW.graceDays * DAY || days < 3) return '';
+  const shy = odds < 1 ? ' They keep away from a place this hostile.' : '';
+  const tone = d.trail(s) > 0.6 ? 'down' : d.trail(s) > 0.3 ? 'warn' : 'muted';
+  return `<p class="small trail ${tone}" title="Hunters come up to ${HARROW.trailChance}x as often, with up to ${HARROW.trailShips}x the ships, the longer we stay. A fold shakes them off.">
+      Harrow trail: ${Math.floor(days)} days in this system, hunters ${formatNumber(odds, 1)}x as likely.${shy}</p>`;
 }
 
 // "safe for 3 d" / "holds" / "overloads" for a forecast.
@@ -264,7 +278,7 @@ function threatPanel(s) {
 function depositRow(s, planet, res) {
   const def = DEPOSITS[res];
   const teams = s.assignments[res];
-  const left = planet.skim ? 'endless' : `${formatCompact(planet.deposits[res])} ${def.unit}`;
+  const left = `${formatNumber(planet.deposits[res], planet.deposits[res] < 100 ? 1 : 0)} ${def.unit}`;
   const rate = RATES.gather[res] * d.gatherMult(s);
   const full = d.freeSpace(s, def.into) <= 0;
   const noSlots = d.teamsAssigned(s) >= d.maxTeams(s);
@@ -321,7 +335,6 @@ function hazardChips(planet) {
 }
 
 function depositSummary(planet) {
-  if (planet.skim) return 'Deuterium gas: endless';
   if (planet.corona) return 'Nothing to gather: only light';
   const parts = Object.entries(planet.deposits).filter(([, n]) => n >= 1)
     .map(([res, n]) => `${DEPOSITS[res].label} ${formatCompact(n)}`);
@@ -398,23 +411,26 @@ function selectedInfo(s, ui) {
   const problem = d.foldCheck(s, system.id);
   const worlds = d.isScanned(s, system)
     ? system.planets.map((p) => `<li>${PLANET_TYPES[p.type].label}: <span class="small">${depositSummary(p)}</span> ${hazardChips(p)}</li>`).join('')
-    : '<li class="muted">Beyond sensor range: we would fold blind.</li>';
-  const fuel = Math.min(d.fuelEnergy(s), d.reactor(s).burn * plan.hours * d.reactor(s).yieldPerKg);
-  const after = Math.max(0, s.energy - plan.energy + fuel);
-  const tight = !problem && after < plan.upkeep + plan.reserve;
+    : '<li class="muted">Beyond scan range: we would fold blind.</li>';
+  // The fold draws the drive and the upkeep hour by hour, with no sunlight: all of it has
+  // to be in the Heartstone (the Converter's antimatter is the only top-up).
+  const backup = Math.min(d.fuelEnergy(s), d.reserve(s));
+  const tight = !problem && s.energy + backup < plan.total;
   const net = s.lastHour?.energyDelta ?? 0;
-  const readyIn = s.energy < plan.energy && plan.energy <= d.capacity(s) && net > 0
-    ? ` &middot; charged in ${duration((plan.energy - s.energy) / net)}` : '';
+  const readyIn = s.energy < plan.total && plan.total <= d.capacity(s) && net > 0
+    ? ` &middot; charged in ${duration((plan.total - s.energy) / net)}` : '';
   const warnings = [
+    plan.total > d.capacity(s) && !problem ? `The Heartstone can't hold the whole crossing (${formatEnergy(plan.total)}).` : '',
     plan.overloadHours ? `The shield would overload for ~${plan.overloadHours} h at the peak.` : '',
-    tight ? `Tight: the trip needs ~${formatEnergy(plan.upkeep + plan.reserve)} after the charge; with fuel we would have ${formatEnergy(after)}.` : '',
+    tight ? `Tight: we would run dry before the end, then coast at half speed with the shield dark.` : '',
     s.resources.food < plan.food ? `Not enough food for ${duration(plan.hours)} (${formatNumber(plan.food, 1)} t).` : '',
   ].filter(Boolean).map((w) => `<p class="warn small">${w}</p>`).join('');
   return `<div class="card">
       <h3>${esc(system.name)} <small>${system.star.label}${system.gate ? ' &middot; Rim Gate' : ''}</small></h3>
-      <p>${plan.ly.toFixed(1)} ly &middot; charge <b>${formatEnergy(plan.energy)}</b>${readyIn}</p>
-      <p class="small">${duration(plan.hours)} in fold space &middot; shield peak ${Math.round(plan.peakShare * 100)}% &middot;
-        trip ${formatEnergy(plan.upkeep)} &middot; food ${formatNumber(plan.food, 1)} t</p>
+      <p>${plan.ly.toFixed(1)} ly &middot; the crossing takes <b>${formatEnergy(plan.total)}</b>${readyIn}</p>
+      <p class="small" title="The drive draws ${formatEnergy(plan.drive / plan.hours)} an hour; the shield and life support take the rest. No sunlight in the fold.">
+        ${duration(plan.hours)} in fold space &middot; drive ${formatEnergy(plan.drive)} + upkeep ${formatEnergy(plan.upkeep)}
+        &middot; shield peak ${Math.round(plan.peakShare * 100)}% &middot; food ${formatNumber(plan.food, 1)} t</p>
       <ul class="worlds">${worlds}</ul>
       ${warnings}
       <button data-action="fold" data-id="${system.id}" ${problem ? 'disabled' : ''} class="primary">Open the fold</button>
@@ -435,14 +451,14 @@ function homeBlurb(s, ui) {
 function mapView(s, ui) {
   const here = d.currentSystem(s);
   return `<svg class="starmap" viewBox="${VIEW.x} ${VIEW.y} ${VIEW.w} ${VIEW.h}" role="img" aria-label="Star map of the cluster">
-      <circle class="range sensor" cx="${here.x}" cy="${here.y}" r="${d.sensorRange(s)}"></circle>
+      <circle class="range sensor" cx="${here.x}" cy="${here.y}" r="${d.scanRange(s)}"></circle>
       <circle class="range drive" cx="${here.x}" cy="${here.y}" r="${d.drive(s).range}"></circle>
       ${s.galaxy.systems.map((sys) => systemDot(s, sys, ui)).join('')}
       <text class="home-arrow" x="${VIEW.x + VIEW.w - 1}" y="${VIEW.y + 3}">home: ${formatCompact(HOME_DISTANCE_LY)} ly &rarr;</text>
       <g class="scale"><line x1="${VIEW.x + 2}" y1="${VIEW.y + VIEW.h - 2}" x2="${VIEW.x + 12}" y2="${VIEW.y + VIEW.h - 2}"></line>
         <text x="${VIEW.x + 2}" y="${VIEW.y + VIEW.h - 3}">10 ly</text></g>
     </svg>
-    <p class="legend small"><span class="lg drive"></span> fold range ${d.drive(s).range} ly <span class="lg sensor"></span> sensors ${d.sensorRange(s)} ly</p>
+    <p class="legend small"><span class="lg drive"></span> fold range ${d.drive(s).range} ly <span class="lg sensor"></span> scanned ${d.scanRange(s)} ly</p>
     ${selectedInfo(s, ui)}
     ${homeBlurb(s, ui)}`;
 }
@@ -465,8 +481,8 @@ function budget(s) {
   const r = s.lastHour;
   if (!r) return '<p class="muted small">Waiting for the first hour.</p>';
   const lines = [];
-  if (r.produced.reactor) lines.push(['up', `Reactor (${formatNumber(r.burned, 2)} kg D)`, r.produced.reactor]);
-  if (r.produced.solar) lines.push(['up', 'Solar', r.produced.solar]);
+  if (r.produced.solar) lines.push(['up', 'Sun-catchers', r.produced.solar]);
+  if (r.produced.converter) lines.push(['up', `Converter (${formatNumber(r.burned, 2)} g antimatter)`, r.produced.converter]);
   for (const [id, n] of Object.entries(r.spent)) lines.push(['down', SPENT_LABELS[id] ?? id, -n]);
   const { net } = d.hourTotals(r);
   const unpaid = r.unpaid.map((id) => SPENT_LABELS[id] ?? id);
@@ -527,19 +543,36 @@ function helpModal() {
       <h2>How to play</h2>
       <p>The Spire is a flying city with a dark heart. Home is ${formatCompact(HOME_DISTANCE_LY)} light-years away.</p>
       <ol>
-        <li><b>Power</b>: the Heartstone stores it. Solar depends on the star's distance and the time of day; the reactor burns deuterium, refined from ice or scooped from gas giants. Out of fuel? Dive close to the star and pay for it with hull.</li>
-        <li><b>Shield</b>: every hazard, the void and enemy guns push on it. The harder it works, the more power it eats and the more it wears; past its rating the hull takes the damage. Each world shows a forecast.</li>
-        <li><b>Gather</b> with teams on a landed world. Rise to orbit for full sun and a calmer shield, but no gathering.</li>
-        <li><b>Upgrade</b>: hover a button to see what changes. Each upgrade wakes 200 sleepers from cryo to staff it: more mouths to feed. People lost are replaced from cryo while everyone is fed, but the dead are gone for good.</li>
-        <li><b>Travel</b>: hops between worlds take hours; a fold to another star needs a full charge and days in fold space, where the shield peaks halfway.</li>
+        <li><b>Power</b> is a wallet. The Heartstone stores it; the sun-catchers fill it, more the closer you are to the star (in orbit, day and night). A sun dive charges fast and costs hull. Below ${RATES.reserve * 100}% the Converter burns antimatter to hold the line, and no further: antimatter is rare (gas giant radiation belts, wrecks, beaten hunters).</li>
+        <li><b>Shield</b>: every hazard, the void and enemy guns push on it. The harder it works, the more power it eats and the more it wears; past its rating the hull takes the damage. Each world shows a forecast. With no power at all, only a thin air envelope holds.</li>
+        <li><b>Gather</b> with teams on a landed world: ore, food, crystal, salvage, and antimatter at gas giants.</li>
+        <li><b>Upgrade</b>: hover a button to see what changes. Each upgrade wakes 200 sleepers from cryo to staff it, and you'll see the city come back to life.</li>
+        <li><b>Fold</b> to the next star: the drive draws its charge every hour of the crossing, with no sunlight, so the whole trip must be in the Heartstone. Fold space pushes hardest halfway, and harder toward the Rim Gate.</li>
+        <li><b>Keep moving</b>: the longer you stay in one system, the likelier the Harrow find you, and the more of them come.</li>
       </ol>
       <p class="muted small">Space pauses. Progress saves in this browser.</p>
-      <button data-action="help" class="primary">Begin</button>
+      <button data-action="help" class="primary">Close</button>
+    </div>`;
+}
+
+// The menu: shown on opening the game with a voyage saved, and from the Menu button.
+function menuModal(s) {
+  const going = s.status === 'playing';
+  return `<div class="dialog menu" role="dialog" aria-labelledby="menu-title">
+      <h2 id="menu-title">DRIFTSPIRE</h2>
+      <p class="muted small">${going ? `Voyage under way: day ${d.dayOf(s.hour)}, ${formatNumber(s.stats.lyTraveled, 1)} ly folded.` : 'This voyage is over.'}</p>
+      <div class="choices">
+        ${going ? '<button data-action="menu" class="primary">Continue</button>' : ''}
+        <button data-action="new-game" ${going ? '' : 'class="primary"'}>New voyage <span class="muted small">${going ? 'deletes this one' : ''}</span></button>
+        <button data-action="tour">Show me how to play <span class="muted small">guided tour</span></button>
+        <button data-action="help">Rules at a glance</button>
+      </div>
     </div>`;
 }
 
 export function modal(s, ui) {
   if (ui.help) return helpModal();
+  if (ui.menu) return menuModal(s);
   if (s.status !== 'playing') return endModal(s);
   if (s.pendingEvent) return eventModal(s);
   return '';

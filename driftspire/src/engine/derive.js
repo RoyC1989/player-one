@@ -1,19 +1,20 @@
 // Read-only questions about a game state. Nothing in here changes the state.
 // One tick is one hour, so every rate here is per hour.
 import {
-  MODULES, RATES, HAZARDS, HOME_DISTANCE_LY, DAY, SHIELD, PRESSURE, HARROW, START_CREW, orbitOnly,
+  MODULES, RATES, HAZARDS, HOME_DISTANCE_LY, DAY, SHIELD, PRESSURE, HARROW, START_CREW, SCAN_BEYOND_LY, orbitOnly,
 } from './data.js';
 
 export const moduleValue = (s, id) => MODULES[id].value(s.modules[id]);
 export const capacity = (s) => moduleValue(s, 'heartstone');
-export const reactor = (s) => moduleValue(s, 'reactor');
-export const refinery = (s) => moduleValue(s, 'refinery');
+export const reserve = (s) => capacity(s) * RATES.reserve;
+// Energy the Converter gets from a gram of antimatter.
+export const perGram = (s) => moduleValue(s, 'converter') * RATES.antimatterEnergy;
 export const drive = (s) => moduleValue(s, 'drive');
-export const gatherMult = (s) => moduleValue(s, 'drills');
+export const gatherMult = (s) => moduleValue(s, 'bays').rate;
 export const shieldStats = (s) => moduleValue(s, 'shields');
 export const shieldEfficiency = (s) => shieldStats(s).efficiency;
 export const maxHull = (s) => moduleValue(s, 'hull');
-export const sensorRange = (s) => moduleValue(s, 'sensors');
+export const scanRange = (s) => drive(s).range + SCAN_BEYOND_LY;
 
 // How much of a resource the holds can carry (shards are small enough to be unlimited).
 export function storageCap(s, res) {
@@ -50,13 +51,12 @@ export function canGather(s) {
 }
 
 export function maxTeams(s) {
-  return Math.min(moduleValue(s, 'bays'), Math.floor(s.crew / RATES.teamCrew));
+  return Math.min(moduleValue(s, 'bays').teams, Math.floor(s.crew / RATES.teamCrew));
 }
 
 export const teamsAssigned = (s) => Object.values(s.assignments).reduce((a, b) => a + b, 0);
 
 export function depositAvailable(planet, res) {
-  if (planet.skim) return res === 'gas';
   return (planet.deposits[res] ?? 0) > 0;
 }
 
@@ -117,9 +117,10 @@ export function worldPressure(planet, stance) {
 export const stanceAt = (s, planet) => (orbitOnly(planet) ? 'orbit' : 'surface');
 
 // The bell curve of fold space: low at both stars, highest mid-crossing (without the wobble).
-export function foldPressure(ly, t) {
+// `depth` is how far toward the Rim Gate the fold goes (0 to 1).
+export function foldPressure(ly, t, depth = 0) {
   const f = PRESSURE.fold;
-  const peak = f.peak + f.peakPerLy * ly;
+  const peak = f.peak + f.peakPerLy * ly + f.peakPerDepth * depth;
   return f.base + peak * Math.exp(-(((t - 0.5) / f.width) ** 2));
 }
 
@@ -133,7 +134,7 @@ export function pressureSources(s) {
   else if (ctx === 'orbit') list = worldPressure(currentPlanet(s), 'orbit');
   else if (ctx === 'fold') {
     const t = 1 - s.travel.hoursLeft / s.travel.totalHours;
-    list = [{ id: 'fold', label: 'Fold space', amount: foldPressure(s.travel.ly, t) }];
+    list = [{ id: 'fold', label: 'Fold space', amount: foldPressure(s.travel.ly, t, s.travel.depth) }];
   } else list = [{ id: 'void', label: 'Void', amount: PRESSURE.void }];
   if (s.threat) list.push({ id: 'harrow', label: 'Harrow guns', amount: threatPressure(s.threat) });
   return list;
@@ -239,12 +240,14 @@ export function upkeepItems(s, load = s.shield.load) {
   const items = [{ id: 'life', label: 'Life support', amount: lifeSupport(s) }];
   if (load > 0) items.push({ id: 'shield', label: 'Shield', amount: shieldPower(s, load) });
   if (context(s) === 'hop') items.push({ id: 'drive', label: 'Drive', amount: RATES.hopPower });
+  if (context(s) === 'fold') items.push({ id: 'drive', label: 'Fold drive', amount: s.travel.drivePerHour });
   const hydro = s.modules.hydroponics;
   if (hydro > 0) items.push({ id: 'hydro', label: 'Hydroponics', amount: hydro * RATES.hydroEnergy });
   return items;
 }
 
-export const fuelEnergy = (s) => s.resources.deuterium * reactor(s).yieldPerKg;
+// What the antimatter aboard is worth in the Converter.
+export const fuelEnergy = (s) => s.resources.antimatter * perGram(s);
 
 export function upgradeCost(id, level) {
   const m = MODULES[id];
@@ -285,20 +288,22 @@ export function hopPlan(s, index) {
 
 export const distanceLy = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
-// A fold: the whole charge goes in at the start, then days in fold space with the shield
-// under a bell curve of pressure. The plan walks the expected curve hour by hour.
+// A fold: days in fold space, the drive drawing its charge every hour and the shield under a
+// bell curve of pressure. There is no sunlight in the fold, so the whole crossing has to be in
+// the Heartstone. The plan walks the expected curve hour by hour.
 export function foldPlan(s, systemId) {
   const target = s.galaxy.systems[systemId];
   const ly = distanceLy(currentSystem(s), target);
   const dv = drive(s);
   const hours = Math.max(1, Math.ceil(ly * dv.daysPerLy * DAY));
+  const depth = target.depth;
   let load = s.shield.load;
   let strain = s.shield.strain;
   let shieldEnergy = 0;
   let peakShare = 0;
   let overloadHours = 0;
   for (let h = 0; h < hours; h++) {
-    load = nextLoad(load, foldPressure(ly, (h + 0.5) / hours));
+    load = nextLoad(load, foldPressure(ly, (h + 0.5) / hours, depth));
     shieldEnergy += shieldPower(s, load, strain);
     peakShare = Math.max(peakShare, load / effectiveRating(s, strain));
     if (overload(s, load, strain) > 0) overloadHours += 1;
@@ -308,10 +313,15 @@ export function foldPlan(s, systemId) {
   const upkeep = shieldEnergy + hours * (lifeSupport(s) + hydro);
   const edge = edgeOrbit(target);
   const nearestAu = Math.min(...target.planets.map((p) => Math.abs(edge - p.orbit)));
+  const drivePower = ly * dv.perLy;
   return {
     ly,
     hours,
-    energy: launchCost(s) + ly * dv.perLy,
+    depth,
+    launch: launchCost(s),
+    drive: drivePower,
+    energy: launchCost(s) + drivePower, // what must be stored to set off
+    total: launchCost(s) + drivePower + upkeep, // the whole crossing, upkeep included
     inRange: ly <= dv.range,
     upkeep,
     food: hours * foodUse(s),
@@ -334,13 +344,13 @@ export function foldCheck(s, systemId) {
   if (systemId === s.location.system) return 'We are already in this system.';
   const plan = foldPlan(s, systemId);
   if (!plan.inRange) return 'Beyond the fold drive’s range.';
-  if (plan.energy > capacity(s)) return 'The Heartstone cannot hold that charge.';
-  if (s.energy < plan.energy) return 'Not enough stored energy.';
+  if (plan.energy > capacity(s)) return 'The Heartstone cannot hold enough for this crossing.';
+  if (s.energy < plan.energy) return 'Not enough stored energy for the drive.';
   return null;
 }
 
 export function isScanned(s, system) {
-  return system.visited || distanceLy(currentSystem(s), system) <= sensorRange(s);
+  return system.visited || distanceLy(currentSystem(s), system) <= scanRange(s);
 }
 
 export function hourTotals(report) {
@@ -350,15 +360,30 @@ export function hourTotals(report) {
   return { produced, spent, net: produced - spent };
 }
 
-// What the city could bank per hour if it kept going at the last hour's pace (the reactor
-// idles once the Heartstone is full, so plain net would read zero).
+// What the city could bank per hour if it kept going at the last hour's pace: sunlight and
+// antimatter gathered, less the bills.
 export function sustainableOutput(s) {
   const r = s.lastHour;
   if (!r) return 0;
-  const fuel = ((r.gathered.ice ?? 0) * RATES.deuteriumPerTon * refinery(s).recovery + (r.gathered.gas ?? 0))
-    * reactor(s).yieldPerKg;
-  return fuel + (r.produced.solar ?? 0) - hourTotals(r).spent;
+  return (r.gathered.antimatter ?? 0) * perGram(s) + (r.produced.solar ?? 0) - hourTotals(r).spent;
 }
+
+// ---- the Harrow trail -------------------------------------------------------------
+
+// How hot the trail is: 0 on arrival in a system, 1 after HARROW.trailDays there.
+export function trail(s) {
+  if (s.travel?.kind === 'fold') return 0;
+  return Math.min(1, Math.max(0, (s.hour - s.arrivedHour) / (HARROW.trailDays * DAY)));
+}
+
+// How likely hunters are to find us this hour, compared with a fresh trail.
+export function harrowOdds(s) {
+  const shy = sumPressure(pressureSources(s).filter((p) => p.id !== 'harrow')) >= HARROW.shyPressure;
+  return (1 + (HARROW.trailChance - 1) * trail(s)) * (shy ? HARROW.shyFactor : 1);
+}
+
+export const harrowShips = (s, sev) => Math.ceil((sev + 1) * (1 + (HARROW.trailShips - 1) * trail(s)));
+export const hideChance = (s) => HARROW.hide[0] + (HARROW.hide[1] - HARROW.hide[0]) * trail(s);
 
 // How absurd the trip home is, in today's terms.
 export function homeEstimate(s) {
