@@ -94,8 +94,8 @@ function resourceChip(s, r, holds, nextHolds) {
   const next = nextHolds && finite ? ` <span class="preview">&rarr; ${formatNumber(nextHolds[r.id])}</span>` : '';
   return `<div class="res ${o.tone}" data-key="${r.id}" title="${esc(r.hint)}">
       <span class="k">${r.label}</span>
-      ${finite ? bar(s.resources[r.id] / cap, 'res') : ''}
       <span class="v">${glideAmount(s.resources[r.id], r.id)}${finite ? `<small> / ${formatNumber(cap)}${r.unit ? ` ${r.unit}` : ''}</small>${next}` : ''}</span>
+      ${finite ? bar(s.resources[r.id] / cap, 'res') : ''}
       <span class="eta">${o.text}</span>
     </div>`;
 }
@@ -142,9 +142,9 @@ export function topBar(s, ui) {
     </div>
     <div class="warnings">${warnings.map((w) => `<span class="warn-chip">${w}</span>`).join('')}</div>
     <div class="speed" role="group" aria-label="Game speed">
-      ${SPEEDS.map(([v, label]) => `<button data-action="speed" data-speed="${v}" class="${ui.speed === v ? 'active' : ''}">${label}</button>`).join('')}
+      ${SPEEDS.map(([v, label]) => `<button data-action="speed" data-speed="${v}" class="${ui.speed === v ? 'active' : ''}" aria-label="${label}">${v === 0 ? '<span class="icon-text" aria-hidden="true">&#10074;&#10074;</span><span class="label">Pause</span>' : label}</button>`).join('')}
     </div>
-    <button data-action="menu" class="menu-button" title="Menu: new voyage, tour, help">&#9776; Menu</button>
+    <button data-action="menu" class="menu-button" title="Menu: new voyage, tour, help" aria-label="Menu">&#9776;<span class="label"> Menu</span></button>
   </div>
   <div class="res-row ${preview ? 'changing' : ''}">${RESOURCES.filter((r) => r.id !== 'shards' || s.resources.shards >= 1).map((r) => resourceChip(s, r, holds, nextHolds)).join('')}</div>`;
 }
@@ -348,18 +348,12 @@ function forecastLine(s, planet) {
   const f = d.shieldForecast(s, pressure);
   const warn = f.safeHours === 0 ? ' <b class="down">Overload: hull damage there.</b>' : '';
   const sun = planet.corona ? d.solarFull(s, planet.orbit) : d.solarAverage(s, planet, d.stanceAt(s, planet));
-  return `<div class="small forecast" title="Pressure ${formatNumber(pressure, 1)}; the shield would draw ${formatEnergy(f.power)}/h">
-      Shield ${Math.round(f.share * 100)}% &middot; ${safeText(f)} &middot; <span class="muted">sun ${formatEnergy(sun)}/h</span>${warn}</div>`;
+  return `<span title="Pressure ${formatNumber(pressure, 1)}; the shield would draw ${formatEnergy(f.power)}/h">Shield ${Math.round(f.share * 100)}% &middot; ${safeText(f)} &middot; <span class="muted">sun ${formatEnergy(sun)}/h</span>${warn}</span>`;
 }
 
+// Two lines per world: name and hazards, then what it holds, the shield forecast and the trip.
+// The world we are on has its own card above, so it is left out here.
 function planetRow(s, planet, i) {
-  const here = !s.travel && s.location.planet === i;
-  if (here) {
-    return `<div class="prow here" data-key="p${i}">
-        <div><b>${esc(planet.name)}</b> <span class="muted small">${PLANET_TYPES[planet.type].label} &middot; ${planet.orbit} AU</span></div>
-        <span class="tag">Here</span>
-      </div>`;
-  }
   const plan = d.hopPlan(s, i);
   const problem = d.hopCheck(s, i);
   const short = !problem && s.energy < plan.energy;
@@ -367,11 +361,14 @@ function planetRow(s, planet, i) {
       ${short ? 'title="Not enough for the whole trip: we would coast part of the way."' : ''}>
       Travel <span class="cost ${short ? 'short' : ''}">${plan.hours} h &middot; ${formatEnergy(plan.energy)}</span></button>`;
   return `<div class="prow" data-key="p${i}">
-      <div><b>${esc(planet.name)}</b> <span class="muted small">${PLANET_TYPES[planet.type].label} &middot; ${planet.orbit} AU</span></div>
-      <div class="chips">${hazardChips(planet)}</div>
-      <div class="small">${depositSummary(planet)}</div>
-      ${forecastLine(s, planet)}
-      ${action}
+      <div class="prow-line">
+        <span><b>${esc(planet.name)}</b> <span class="muted small">${PLANET_TYPES[planet.type].label} &middot; ${planet.orbit} AU</span></span>
+        <span class="chips">${hazardChips(planet)}</span>
+      </div>
+      <div class="prow-line">
+        <span class="small">${depositSummary(planet)} &middot; ${forecastLine(s, planet)}</span>
+        ${action}
+      </div>
     </div>`;
 }
 
@@ -381,7 +378,7 @@ function planetView(s) {
   if (s.travel?.kind === 'fold') return '<p class="muted">In fold space. Nothing to do but hold together.</p>';
   return `${planet && !s.travel ? currentPlanetCard(s, planet) : ''}
     <h3>Worlds of ${esc(system.name)}</h3>
-    <div class="planets">${system.planets.map((p, i) => planetRow(s, p, i)).join('')}</div>`;
+    <div class="planets">${system.planets.map((p, i) => (!s.travel && s.location.planet === i ? '' : planetRow(s, p, i))).join('')}</div>`;
 }
 
 // ---- star map ------------------------------------------------------------------

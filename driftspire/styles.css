@@ -67,10 +67,11 @@ button.active { background: #1c2f52; border-color: var(--accent-2); }
   display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0.3rem 0.8rem;
   margin-top: 0.45rem; padding-top: 0.45rem; border-top: 1px solid var(--line);
 }
-.res { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 1px 0.5rem; font-size: 0.85rem; min-width: 0; }
+.res { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 2px 0.5rem; font-size: 0.85rem; min-width: 0; }
 .res .k { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+.res .v { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .res .bar { height: 4px; }
-.res .v, .res .eta { grid-column: 1 / -1; }
+.res .bar, .res .eta { grid-column: 1 / -1; }
 .res .v small { color: var(--muted); }
 .res .eta { font-size: 0.75rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .res.rising .eta { color: var(--good); }
@@ -86,8 +87,11 @@ button.active { background: #1c2f52; border-color: var(--accent-2); }
 .stat.wide { min-width: 220px; }
 .stat .k { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
 .stat .v small { margin-left: 0.4em; }
-.warnings { display: flex; gap: 0.4rem; flex-wrap: wrap; }
-.warn-chip { background: #4a1c22; color: #ffb3b3; border-radius: 99px; padding: 0.1em 0.6em; font-size: 0.78rem; }
+/* Warnings take the room that is left, so they never push the speed and menu buttons onto a
+   second line; several stack inside it instead. */
+.warnings { display: flex; gap: 0.3rem 0.4rem; flex-wrap: wrap; flex: 1 1 8rem; min-width: 0; }
+.warn-chip { background: #4a1c22; color: #ffb3b3; border-radius: 99px; padding: 0.1em 0.6em; font-size: 0.78rem; white-space: nowrap; }
+.icon-text { display: none; font-size: 0.75em; letter-spacing: -0.1em; }
 .speed { margin-left: auto; display: flex; gap: 0.3rem; }
 
 .bar { height: 6px; background: #1a2440; border-radius: 3px; overflow: hidden; }
@@ -118,6 +122,31 @@ button.active { background: #1c2f52; border-color: var(--accent-2); }
   .layout { grid-template-columns: 1fr 1.6fr; }
   .side { grid-column: 1 / -1; }
 }
+/* Smaller screens (tablets in landscape): icons instead of words, no title, so the top bar
+   keeps to one line. */
+@media (max-width: 1300px) {
+  .brand { display: none; }
+  .speed .label, .menu-button .label { display: none; }
+  .speed .icon-text { display: inline; }
+  .top-row { gap: 0.6rem 1rem; }
+}
+
+/* Big enough to fit everything: the page never scrolls; each column scrolls on its own and
+   the log fills what the side column has left. */
+@media (min-width: 1051px) and (min-height: 560px) {
+  body { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+  .topbar { position: static; flex: none; }
+  .layout { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); align-items: stretch; }
+  .panel { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+  .side { display: flex; flex-direction: column; }
+  .side .cityview { flex: none; }
+  #side-content { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .log { flex: 1; min-height: 6rem; max-height: none; }
+  /* The hovered upgrade's details stay in view while the upgrades scroll. */
+  .upg-detail { position: sticky; bottom: 0; }
+}
+
+
 @media (max-width: 700px) {
   .layout { grid-template-columns: 1fr; padding: 0.5rem 16px; }
   .location { order: -1; }
@@ -163,7 +192,6 @@ button.active { background: #1c2f52; border-color: var(--accent-2); }
 .shield-card h4, .threat h4 { margin: 0 0 0.35rem; }
 .shield-card .chips { margin-top: 0.4rem; }
 .card.threat { border-color: #6b2c2c; background: #1f1420; }
-.forecast { margin-top: 0.2rem; }
 .hazard, .deposit {
   display: grid; grid-template-columns: 1fr 1.3fr auto; gap: 0.4rem; align-items: center;
   padding: 0.3em 0; border-bottom: 1px dashed #24304d;
@@ -178,10 +206,9 @@ button.active { background: #1c2f52; border-color: var(--accent-2); }
 .stepper { display: inline-flex; align-items: center; gap: 0.4rem; }
 .stepper button { width: 2em; padding: 0.2em 0; }
 .planets { display: grid; gap: 0.5rem; }
-.prow { display: grid; gap: 0.25rem; padding: 0.55rem; border: 1px solid var(--line); border-radius: 6px; background: #0b1222; }
-.prow.here { border-color: #2c5d6b; }
-.prow button { justify-self: start; }
-.tag { color: var(--accent); font-size: 0.8rem; }
+.prow { display: grid; gap: 0.3rem; padding: 0.45rem 0.6rem; border: 1px solid var(--line); border-radius: 6px; background: #0b1222; }
+.prow-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.25rem 0.8rem; }
+.prow-line > button { flex: none; margin-left: auto; }
 .chips { display: flex; flex-wrap: wrap; gap: 0.25rem; }
 .chip { font-size: 0.72rem; border-radius: 99px; padding: 0.05em 0.55em; background: #1c2640; }
 .chip.sev1 { background: #3b3519; color: #ffe08a; }
@@ -258,7 +285,7 @@ button.active { background: #1c2f52; border-color: var(--accent-2); }
 .trail { margin-top: -0.2rem; }
 
 /* menu */
-.menu-button { margin-left: 0.4rem; }
+.menu-button { margin-left: 0.2rem; }
 .dialog.menu h2 { letter-spacing: 0.2em; color: var(--accent); }
 .dialog.menu .choices button { text-align: left; padding: 0.6rem 0.8rem; }
 
@@ -278,3 +305,15 @@ button.active { background: #1c2f52; border-color: var(--accent-2); }
 .tour-card h3 { margin-top: 0; }
 .tour-buttons { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; margin-top: 0.6rem; }
 button.link { background: none; border: none; color: var(--muted); padding: 0.3rem 0; text-decoration: underline; }
+
+/* Tablets in landscape: a slightly wider city column and smaller upgrade cards (small icon
+   beside the name, level and cost below), so the upgrades fit two to a row. */
+@media (min-width: 1051px) and (max-width: 1300px) {
+  .layout { grid-template-columns: minmax(270px, 1.15fr) minmax(360px, 2fr) minmax(230px, 1fr); }
+  .upgrades { grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); }
+  .upg { display: grid; grid-template-columns: 22px 1fr; gap: 0.1rem 0.35rem; align-items: center; align-content: start; }
+  .upg .uicon { width: 22px; height: 22px; }
+  .upg .icon { width: 16px; height: 16px; }
+  .upg .utext { display: contents; }
+  .upg .ulvl, .upg .ucost { grid-column: 1 / -1; }
+}
