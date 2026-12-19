@@ -255,6 +255,14 @@ export function upgradeCost(id, level) {
   return Object.fromEntries(Object.entries(m.cost).map(([res, base]) => [res, Math.ceil(base * scale)]));
 }
 
+// What scrapping a module's top level gives back: part of what that level cost.
+export function scrapRefund(id, level) {
+  return Object.fromEntries(Object.entries(upgradeCost(id, level - 1))
+    .map(([res, amount]) => [res, Math.floor(amount * RATES.scrapRefund)]));
+}
+
+export const canScrap = (s, id) => s.modules[id] > MODULES[id].start;
+
 export function canAfford(s, cost) {
   return Object.entries(cost).every(([res, amount]) => (res === 'energy' ? s.energy : s.resources[res]) >= amount);
 }
@@ -379,10 +387,12 @@ export function trail(s) {
 // How likely hunters are to find us this hour, compared with a fresh trail.
 export function harrowOdds(s) {
   const shy = sumPressure(pressureSources(s).filter((p) => p.id !== 'harrow')) >= HARROW.shyPressure;
-  return (1 + (HARROW.trailChance - 1) * trail(s)) * (shy ? HARROW.shyFactor : 1);
+  const depth = 1 + HARROW.depthChance * currentSystem(s).depth;
+  return (1 + (HARROW.trailChance - 1) * trail(s)) * depth * (shy ? HARROW.shyFactor : 1);
 }
 
-export const harrowShips = (s, sev) => Math.ceil((sev + 1) * (1 + (HARROW.trailShips - 1) * trail(s)));
+export const harrowShips = (s, sev) => Math.ceil((sev + 1) * (1 + (HARROW.trailShips - 1) * trail(s))
+  * (1 + HARROW.depthShips * currentSystem(s).depth));
 export const hideChance = (s) => HARROW.hide[0] + (HARROW.hide[1] - HARROW.hide[0]) * trail(s);
 
 // How absurd the trip home is, in today's terms.

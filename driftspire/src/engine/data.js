@@ -38,6 +38,7 @@ export const RATES = {
   cloudCut: 0.25, // share of sunlight lost per weather level, on the surface
   coronaHull: 1.5, // hull lost per hour to heat soak on a sun dive, whatever the shield does
   repair: { hull: 10, ore: 40, energy: 5 * TJ },
+  scrapRefund: 0.5, // share of a level's materials won back by scrapping it
   eventChance: { hop: 0.006, landed: 0.0015, orbit: 0.0015, space: 0.002, fold: 0.001, arrival: 0.3 }, // arrival: once per fold
   eventGraceHours: 2 * DAY,
 };
@@ -68,7 +69,7 @@ export const PRESSURE = {
   corona: 4.5, // a star's heat on a sun dive
   // A wide bell curve over the trip, higher on longer folds and toward the bright,
   // radiation-rich core near the Rim Gate (depth 0 at the start, 1 at the Gate).
-  fold: { base: 0.5, peak: 1.5, peakPerLy: 0.3, peakPerDepth: 3, width: 0.35, wobble: 0.1 },
+  fold: { base: 0.5, peak: 1.5, peakPerLy: 0.3, peakPerDepth: 10, width: 0.35, wobble: 0.1 },
 };
 
 // Harrow hunters: their guns add pressure every hour until their ammunition runs out or
@@ -76,19 +77,21 @@ export const PRESSURE = {
 // system, the more likely they come and the more of them, until a fold shakes them off. They
 // keep away from places their ships can't take, like a sun dive or a very hostile world.
 export const HARROW = {
-  firepower: 1.2, // pressure points per ship
+  firepower: 1.5, // pressure points per ship
   hullPerShip: 40,
   ammoHours: (sev) => 10 + 6 * sev,
   damagePerDefense: 6, // enemy hull per hour per Defense level
   salvagePerShip: 5,
   antimatterPerShip: 0.4, // g, from the wrecks' drives
-  graceDays: 15, // no hunters before this
+  graceDays: 8, // no hunters before this
   chance: 0.025 / DAY, // per hour in a system, on a fresh trail
   trailDays: 30, // days in one system until the trail is as hot as it gets
   trailChance: 3, // then they are this many times as likely
   trailShips: 2, // and come with this many times the ships
   shyPressure: 6, // they rarely come where the pressure is this high
   shyFactor: 0.25,
+  depthChance: 1, // toward the Rim Gate (depth 1) they come up to this much more often
+  depthShips: 0.5, // and with up to this share more ships
   hide: [0.6, 0.3], // chance to go unseen on a fresh trail, and on the hottest
 };
 
@@ -204,7 +207,7 @@ export const START_LAYOUT = [
   { type: 'gasGiant', orbit: 5.2 },
 ];
 export const START_TEAMS = { ore: 2, biomass: 1 };
-export const START_RESOURCES = { antimatter: 2, ore: 150, food: 400, crystal: 2, salvage: 15, shards: 0 };
+export const START_RESOURCES = { antimatter: 2, ore: 150, food: 400, crystal: 8, salvage: 15, shards: 0 };
 // The city carries 40,000 people; most sleep in cryo until there is work (and food) for them.
 export const START_CREW = 1200;
 export const START_SLEEPERS = 38_800;
@@ -224,7 +227,7 @@ export const MODULES = {
   },
   heartstone: {
     name: 'Heartstone', icon: 'battery', blurb: 'The city\'s battery: a fold draws on it for the whole crossing.',
-    start: 1, max: 8, growth: 2, cost: { ore: 90, crystal: 1 },
+    start: 1, max: 8, growth: 1.8, cost: { ore: 90, crystal: 1 },
     value: (l) => 0.25 * PJ * 2.5 ** (l - 1),
     stats: (v) => [['Holds', formatEnergy(v)]],
   },
@@ -237,7 +240,7 @@ export const MODULES = {
   drive: {
     name: 'Fold drive', icon: 'fold', blurb: 'Jump range (we scan a little beyond it), cost per light-year and days in fold space.',
     start: 1, max: 8, growth: 2, cost: { ore: 150, salvage: 6, crystal: 2 },
-    value: (l) => ({ range: 6 + 2.5 * (l - 1), perLy: 0.8 * PJ * 0.88 ** (l - 1), daysPerLy: 0.4 * 0.9 ** (l - 1) }),
+    value: (l) => ({ range: 6 + 2.5 * (l - 1), perLy: 0.8 * PJ * 0.88 ** (l - 1), daysPerLy: 0.33 * 0.9 ** (l - 1) }),
     stats: (v) => [['Range', `${v.range} ly`], ['Cost', `${formatEnergy(v.perLy)}/ly`], ['Fold space', `${formatNumber(v.daysPerLy, 2)} d/ly`]],
   },
   shields: {

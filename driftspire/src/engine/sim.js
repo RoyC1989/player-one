@@ -320,6 +320,24 @@ export function upgrade(s, id) {
   return ok();
 }
 
+// Take a module down a level for part of its materials: the way out when a system has
+// nothing we need. Its staff go back to cryo.
+export function scrap(s, id) {
+  const m = MODULES[id];
+  if (!m || s.status !== 'playing') return fail('Unknown module.');
+  if (!d.canScrap(s, id)) return fail(`${m.name} is at its first level.`);
+  const refund = d.scrapRefund(id, s.modules[id]);
+  s.modules[id] -= 1;
+  for (const [res, amount] of Object.entries(refund)) s.resources[res] += Math.min(amount, d.freeSpace(s, res));
+  const back = Math.min(RATES.wakePerUpgrade, Math.max(0, Math.floor(s.crew - d.crewNeed(s))));
+  s.crew -= back;
+  s.sleepers += back;
+  settle(s);
+  const got = Object.entries(refund).map(([res, amount]) => `${res} +${amount}`).join(', ');
+  addLog(s, `${m.name} scrapped to level ${s.modules[id]}: ${got}.`, 'warn');
+  return ok();
+}
+
 function wake(s, count) {
   const woken = Math.min(count, s.sleepers);
   s.sleepers -= woken;

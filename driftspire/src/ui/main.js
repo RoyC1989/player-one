@@ -1,8 +1,9 @@
 // Wires the engine to the page: the game clock, clicks, saving.
 import {
-  newGame, tick, assign, toggleOrbit, upgrade, hop, fold, repair, dischargeShard, resolveEvent,
+  newGame, tick, assign, toggleOrbit, upgrade, scrap, hop, fold, repair, dischargeShard, resolveEvent,
   serialize, deserialize, SAVE_KEY,
 } from '../engine/sim.js';
+import { MODULES } from '../engine/data.js';
 import { createCityView } from './cityview.js';
 import { createGlider } from './glide.js';
 import { hourFraction } from './timing.js';
@@ -117,6 +118,11 @@ function toast(message) {
 
 const ACTIONS = {
   upgrade: (el) => upgrade(state, el.dataset.id),
+  scrap: (el) => {
+    const m = MODULES[el.dataset.id];
+    if (!confirm(`Scrap ${m.name} back to level ${state.modules[el.dataset.id] - 1}?`)) return null;
+    return scrap(state, el.dataset.id);
+  },
   assign: (el) => assign(state, el.dataset.res, Number(el.dataset.delta)),
   orbit: () => toggleOrbit(state),
   menu: () => { ui.menu = !ui.menu; ui.help = false; },

@@ -168,10 +168,15 @@ function upgradeDetail(s, ui) {
   const rows = now.map(([label, text], i) => statRow(label, text, next && next[i][1] !== text ? next[i][1] : null, Boolean(next)));
   const staff = maxed ? '' : statRow('Staff', `+${RATES.wakePerUpgrade} crew from cryo`,
     null, false).replace('</span></li>', ` <span class="muted">(+${formatEnergy(RATES.wakePerUpgrade * RATES.lifePerCrew)}/h life support)</span></span></li>`);
+  const refund = Object.entries(d.scrapRefund(id, level)).map(([res, n]) => `${formatNumber(n)} ${res}`).join(', ');
+  const scrap = s.status === 'playing' && d.canScrap(s, id)
+    ? `<button data-action="scrap" data-id="${id}" class="link small" title="Back to level ${level - 1}; its staff return to cryo">Scrap a level for ${refund}</button>`
+    : '';
   return `<div class="upg-detail">
       <h4>${m.name} <span class="muted small">Lv ${level}${maxed ? ' (max)' : ` &rarr; ${level + 1}`}</span></h4>
       <p class="muted small">${esc(m.blurb)}</p>
       <ul class="stats">${rows.join('')}${staff}</ul>
+      ${scrap}
     </div>`;
 }
 
@@ -543,9 +548,9 @@ function helpModal() {
         <li><b>Power</b> is a wallet. The Heartstone stores it; the sun-catchers fill it, more the closer you are to the star (in orbit, day and night). A sun dive charges fast and costs hull. Below ${RATES.reserve * 100}% the Converter burns antimatter to hold the line, and no further: antimatter is rare (gas giant radiation belts, wrecks, beaten hunters).</li>
         <li><b>Shield</b>: every hazard, the void and enemy guns push on it. The harder it works, the more power it eats and the more it wears; past its rating the hull takes the damage. Each world shows a forecast. With no power at all, only a thin air envelope holds.</li>
         <li><b>Gather</b> with teams on a landed world: ore, food, crystal, salvage, and antimatter at gas giants.</li>
-        <li><b>Upgrade</b>: hover a button to see what changes. Each upgrade wakes 200 sleepers from cryo to staff it, and you'll see the city come back to life.</li>
+        <li><b>Upgrade</b>: hover a button to see what changes. Each upgrade wakes 200 sleepers from cryo to staff it, and you'll see the city come back to life. Stuck in a system without what you need? Scrap a level of something for half its materials.</li>
         <li><b>Fold</b> to the next star: the drive draws its charge every hour of the crossing, with no sunlight, so the whole trip must be in the Heartstone. Fold space pushes hardest halfway, and harder toward the Rim Gate.</li>
-        <li><b>Keep moving</b>: the longer you stay in one system, the likelier the Harrow find you, and the more of them come.</li>
+        <li><b>Keep moving</b>: the longer you stay in one system, the likelier the Harrow find you, and the more of them come. They grow bolder toward the Rim Gate.</li>
       </ol>
       <p class="muted small">Space pauses. Progress saves in this browser.</p>
       <button data-action="help" class="primary">Close</button>
